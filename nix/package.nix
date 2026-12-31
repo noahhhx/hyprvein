@@ -2,9 +2,7 @@
   lib,
   stdenv,
   callPackage,
-  libei,
   libxkbcommon,
-  wayland,
   pkg-config,
 }:
 
@@ -24,7 +22,6 @@ stdenv.mkDerivation {
     fileset = lib.fileset.unions [
       ../package.blood
       ../src
-      ../csrc
       ../LICENSE
     ];
   };
@@ -33,11 +30,7 @@ stdenv.mkDerivation {
     blood
     pkg-config
   ];
-  buildInputs = [
-    libei
-    libxkbcommon
-    wayland
-  ];
+  buildInputs = [ libxkbcommon ];
 
   # Blood keeps caches under HOME. Generic CPU: Blood defaults to x86-64-v3.
   # Each command runs on its own line, so a failure stops the build.

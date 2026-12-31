@@ -5,9 +5,7 @@ in
 {
   packages = [
     blood
-    pkgs.libei
     pkgs.libxkbcommon
-    pkgs.wayland
   ];
 
   files = {
