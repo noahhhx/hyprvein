@@ -1,4 +1,51 @@
 namespace hyprvein.native
 
-/// A session that talks to nothing, for tests of code that carries one but never calls the shim with it.
-pub fn dummy() -> Session { Session { raw: 0 } }
+priv fn r(x: u32, y: u32, w: u32, h: u32) -> hyprvein.ei.Region { hyprvein.ei.Region { x, y, w, h } }
+
+test "the barrier goes on the outer side of the outermost monitor for each edge" {
+    // A laptop at 0,0; a tall monitor right of it, lower down; a third above the laptop.
+    let monitors = [r(0, 0, 1920, 1200), r(1920, 300, 1080, 1920), r(0, 0xffff_fc00, 2560, 1024)]
+    assert barrier(0, monitors) == .Some(Barrier { x1: 0, y1: 0, x2: 0, y2: 1199, len: 1200 })
+    assert barrier(1, monitors) == .Some(Barrier { x1: 3000, y1: 300, x2: 3000, y2: 2219, len: 1920 })
+    assert barrier(2, monitors) == .Some(Barrier { x1: 0, y1: -1024, x2: 2559, y2: -1024, len: 2560 })
+    assert barrier(3, monitors) == .Some(Barrier { x1: 1920, y1: 2220, x2: 2999, y2: 2220, len: 1080 })
+}
+
+test "of monitors equally far out the first one wins, and no monitors means no barrier" {
+    let twins = [r(0, 0, 1920, 1080), r(0, 1080, 1920, 1080)]
+    assert barrier(0, twins) == .Some(Barrier { x1: 0, y1: 0, x2: 0, y2: 1079, len: 1080 })
+    assert barrier(1, twins) == .Some(Barrier { x1: 1920, y1: 0, x2: 1920, y2: 1079, len: 1080 })
+    let none: Vec<hyprvein.ei.Region> = []
+    assert barrier(1, none).is_none()
+}
+
+priv fn locks_of(reply: str) -> (u32, bool) { parse_locks(std.bytes.of_str(reply)) }
+
+test "locks come from the main keyboard, or any real one when the main one is ours" {
+    let reply = """
+        {"mice": [{"name": "mouse"}],
+        "keyboards": [
+            {"address": "0x1", "name": "hl-virtual-keyboard-1", "capsLock": true, "numLock": true, "main": false},
+            {"address": "0x2", "name": "usb-kb", "capsLock": false,
+             "numLock":	true, "main": true},
+            {"address": "0x3", "name": "laptop", "capsLock": true, "numLock": false, "main": false}
+        ],
+        "switches": [{"name": "lid", "capsLock": true}]}
+        """
+    assert locks_of(reply) == (2, true)
+    let ours = """
+        {"keyboards": [
+            {"name": "hl-virtual-keyboard-1", "capsLock": false, "numLock": true, "main": true},
+            {"name": "laptop", "capsLock": true, "numLock": false, "main": false},
+            {"name": "usb", "capsLock": false, "numLock": true, "main": false}
+        ]}
+        """
+    assert locks_of(ours) == (3, true)
+}
+
+test "a reply without a keyboard list is not understood, and an empty list has no locks" {
+    assert locks_of("") == (0, false)
+    assert locks_of("unknown request") == (0, false)
+    assert locks_of("{\"keyboards\": []}") == (0, true)
+    assert locks_of("{\"keyboards\": [{\"name\": \"kb\", \"capsLock\": true") == (0, true)
+}

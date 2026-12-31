@@ -1,0 +1,77 @@
+namespace hyprvein.xkb
+
+/// Shift, Caps Lock, Num Lock and the A key, with Num Lock on Mod2 as in the usual layouts.
+pub const TEST_KEYMAP: str = """
+    xkb_keymap {
+        xkb_keycodes "t" { minimum = 8; maximum = 255; <LFSH> = 50; <CAPS> = 66; <NMLK> = 77; <AC01> = 38; };
+        xkb_types "t" {
+            virtual_modifiers NumLock;
+            type "ONE_LEVEL" { modifiers = none; level_name[Level1] = "Any"; };
+            type "TWO_LEVEL" { modifiers = Shift; map[Shift] = Level2; level_name[Level1] = "Base"; level_name[Level2] = "Shift"; };
+        };
+        xkb_compat "t" {
+            virtual_modifiers NumLock;
+            interpret Shift_L { action = SetMods(modifiers = Shift); };
+            interpret Caps_Lock { action = LockMods(modifiers = Lock); };
+            interpret Num_Lock { virtualModifier = NumLock; action = LockMods(modifiers = NumLock); };
+        };
+        xkb_symbols "t" {
+            key <LFSH> { [ Shift_L ] };
+            key <CAPS> { [ Caps_Lock ] };
+            key <NMLK> { [ Num_Lock ] };
+            key <AC01> { [ a, A ] };
+            modifier_map Shift { Shift_L };
+            modifier_map Lock { Caps_Lock };
+            modifier_map Mod2 { Num_Lock };
+        };
+    };
+    """
+
+priv const SHIFT: u32 = 1
+priv const LOCK: u32 = 2
+priv const MOD2: u32 = 16
+
+/// The state for `text`, read from a file as Hyprland would hand it over.
+priv fn loaded(text: str) -> Option<Option<State>> needs { Xkb, hyprvein.native.Sys, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let t = std.test.TempDir.new()?
+    defer std.test.TempDir.close_quiet(move t)
+    let path = t.join("keymap")?
+    let bytes = std.bytes.of_str(text)
+    bytes.push(0)
+    let size = bytes.len().to_u32()
+    std.sys.Fs.write(path, bytes)?
+    let fd = std.sys.Fs.open(path, .Read)?
+    let raw = fd.borrow().raw_fd()
+    let state = State.load(raw, size)
+    std.os.close_quiet(move fd)
+    state
+}
+
+test "keys and locks change the modifiers through the real libxkbcommon" {
+    provide { hyprvein.native.Os, std.sys.Host } {
+        let .Some(.Some(s)) = loaded(TEST_KEYMAP)? else {
+            assert false
+            return
+        }
+        assert s.mods() == [0, 0, 0, 0]
+        s.press(42, true)
+        assert s.mods() == [SHIFT, 0, 0, 0]
+        s.press(42, false)
+        s.press(58, true)
+        s.press(58, false)
+        assert s.mods() == [0, 0, LOCK, 0]
+        // Num Lock on, Caps Lock off; Shift held stays held.
+        s.press(42, true)
+        s.set_locks(2)
+        assert s.mods() == [SHIFT, 0, MOD2, 0]
+        s.set_locks(3)
+        assert s.mods() == [SHIFT, 0, LOCK | MOD2, 0]
+        s.unref()
+    }
+}
+
+test "text that isn't a keymap gives no layout" {
+    provide { hyprvein.native.Os, std.sys.Host } {
+        assert loaded("not a keymap")?.is_none()
+    }
+}

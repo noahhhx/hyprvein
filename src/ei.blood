@@ -600,7 +600,7 @@ priv fn Receiver.on_input(mut r: Receiver, obj: Obj, opcode: u32, data: [u8], mo
                 let x = c.u32(data)
                 let y = c.u32(data)
                 let cancel = c.u32(data)
-                // A cancel is an event the shim ignored.
+                // The C shim ignored cancels, so they aren't kept.
                 if cancel == 0 { p = Pend { kind: hyprvein.native.SCROLL_STOP, x: if x != 0 { 1.0 } else { 0.0 }, y: if y != 0 { 1.0 } else { 0.0 }, ..p } }
                 lacks = "Scroll stop event for non-scroll device"
                 what = "pointer scroll discrete"

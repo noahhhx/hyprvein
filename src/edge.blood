@@ -1,7 +1,7 @@
 /// Which screen edge leads to the other computer, and where the cursor lands.
 namespace hyprvein
 
-/// A screen edge. The tag is the shim's edge number.
+/// A screen edge. `code` is the number `native.open` takes.
 @derive(Copy, Eq)
 pub enum Edge {
     Left
