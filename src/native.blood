@@ -271,14 +271,19 @@ pub fn Session.flush(mut s: Session) -> i32 needs { Os } {
     0
 }
 
+/// The iovec for `len` bytes of the page's data, written where `msghdr` can point at it.
+priv fn Session.iov(s: Session, len: u64) -> u64 needs { Os } {
+    let iov: [u8; 16] = [0; 16]
+    std.bytes.store_u64_le_slice(mut iov, 0, s.page + DATA)
+    std.bytes.store_u64_le_slice(mut iov, 8, len)
+    let _ = Sys.copy_out(s.page, iov, 16)
+    s.page
+}
+
 /// Send the start of the queue with the descriptors for it, through `page`.
 priv fn Session.send_fds(mut s: Session) -> i64 needs { Os } fails { std.os.Errno } {
     let n = std.num.min(s.tx.len(), RX_READ)
     let _ = Sys.copy_out(s.page + DATA, s.tx.view_of(), n)
-    let iov: [u8; 16] = [0; 16]
-    std.bytes.store_u64_le_slice(mut iov, 0, s.page + DATA)
-    std.bytes.store_u64_le_slice(mut iov, 8, n)
-    let _ = Sys.copy_out(s.page, iov, 16)
     let ctl: [u8; 256] = [0; 256]
     let count = std.num.min(s.tx_fds.len(), (CTL_LEN - 16) / 4)
     std.bytes.store_u64_le_slice(mut ctl, 0, 16 + 4 * count)
@@ -287,7 +292,7 @@ priv fn Session.send_fds(mut s: Session) -> i64 needs { Os } fails { std.os.Errn
     for i in 0..count { std.bytes.store_u32_le_slice(mut ctl, 16 + 4 * i, s.tx_fds[i].to_u32()) }
     let space = 16 + (4 * count + 7) / 8 * 8
     let _ = Sys.copy_out(s.page + CTL, ctl, space)
-    let msg = MsgHdr { iov: s.page, iovlen: 1, control: s.page + CTL, controllen: space }
+    let msg = MsgHdr { iov: s.iov(n), iovlen: 1, control: s.page + CTL, controllen: space }
     Sys.sendmsg(s.wl, msg, MSG_DONTWAIT | MSG_NOSIGNAL)?
 }
 
@@ -317,7 +322,7 @@ priv fn Session.wl_read(mut s: Session) -> i64 needs { Os } {
         s.rx_end -= s.rx_at
         s.rx_at = 0
     }
-    let msg = MsgHdr { iov: s.page, iovlen: 1, control: s.page + CTL, controllen: CTL_LEN }
+    let msg = MsgHdr { iov: s.iov(RX_READ), iovlen: 1, control: s.page + CTL, controllen: CTL_LEN }
     let n = Sys.recvmsg(s.wl, mut msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) catch {
         std.os.Errno { code } => return if code == std.os.EAGAIN || code == std.os.EINTR { -1 } else { -2 },
     }
@@ -530,11 +535,6 @@ priv fn Session.start(mut s: Session) -> bool needs { Os, std.sys.Clock, std.sys
         s.page = 0
         return false
     }
-    let iov: [u8; 16] = [0; 16]
-    std.bytes.store_u64_le_slice(mut iov, 0, s.page + DATA)
-    std.bytes.store_u64_le_slice(mut iov, 8, RX_READ)
-    let _ = Sys.copy_out(s.page, iov, 16)
-
     // Ctrl+C, kill and a closed terminal arrive through `wait`, so a crossing can end before we do.
     let set = std.sys.SigSet { words: [0; 16] }
     set.words[0] = QUIT_SIGNALS
