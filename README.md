@@ -21,6 +21,10 @@ screen and it appears on the computer next to it, like a multi-monitor setup.
 `devenv shell` provides the pinned Blood compiler. Optionally run `direnv allow`
 to load it automatically when you enter the directory.
 
+`vm/lab up` boots two Hyprland VMs on a private network, for testing without a
+second computer. `vm/lab move a 200 0` moves the first one's mouse. See
+`vm/lab --help`; it needs Nix and KVM.
+
 ## Similar projects
 
 [lan-mouse](https://github.com/feschber/lan-mouse) is an established tool that

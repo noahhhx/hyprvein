@@ -11,3 +11,8 @@
 - Once the repo has a Blood package, run `blood check`, `blood lint` and
   `blood test` before calling work done. There is no package yet.
 - Search with `blood pkg search` and `blood map --sig` before writing a helper.
+
+## Testing in VMs
+
+- Load the `verify-hyprvein` skill to run anything that touches the cursor,
+  input or the network. Don't test input capture on the host's own session.

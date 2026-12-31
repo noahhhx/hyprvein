@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Two Hyprland VMs on a private LAN, with a mouse you can push around.
+
+Motion, clicks and scrolling enter through QEMU's emulated mouse, so the guest
+sees them as hardware input. Set LAB_NAME to run a second, independent lab.
+"""
+
+import argparse
+import base64
+import json
+import os
+import shlex
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+VM_DIR = Path(__file__).resolve().parent
+NODES = ("a", "b")
+PEER = {"a": "b", "b": "a"}
+LAN_MAC = {"a": "52:54:00:77:00:01", "b": "52:54:00:77:00:02"}
+LAN_IP = {"a": "192.168.77.1", "b": "192.168.77.2"}
+STATE = (
+    Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/run-{os.getuid()}")
+    / "hyprvein-lab"
+    / os.environ.get("LAB_NAME", "default")
+)
+
+
+class LabError(Exception):
+    pass
+
+
+def pid_of(node):
+    """PID of this lab's QEMU for `node`, or None. Never matches another process."""
+    try:
+        pid = int((STATE / node / "pid").read_text())
+        cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().decode()
+    except (OSError, ValueError):
+        return None
+    return pid if f"{STATE}/{node}/qmp" in cmdline else None
+
+
+def qmp(node, *commands):
+    """Run QMP commands. A number in the list is a pause in seconds."""
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(10)
+        try:
+            sock.connect(str(STATE / node / "qmp"))
+        except OSError as error:
+            raise LabError(f"{node}: VM is not running ({error})") from None
+        stream = sock.makefile("rw")
+        stream.readline()  # greeting
+        for command in ({"execute": "qmp_capabilities"}, *commands):
+            if isinstance(command, (int, float)):
+                time.sleep(command)
+                continue
+            stream.write(json.dumps(command) + "\n")
+            stream.flush()
+            while True:
+                reply = json.loads(stream.readline())
+                if "error" in reply:
+                    raise LabError(f"{node}: {reply['error']['desc']}")
+                if "return" in reply:
+                    break
+
+
+def input_events(*events):
+    return {"execute": "input-send-event", "arguments": {"events": list(events)}}
+
+
+def rel(axis, value):
+    return {"type": "rel", "data": {"axis": axis, "value": value}}
+
+
+def button(name, down):
+    return {"type": "btn", "data": {"button": name, "down": down}}
+
+
+def ssh_command(node):
+    try:
+        port = (STATE / node / "port").read_text()
+    except OSError:
+        raise LabError(f"{node}: no VM here; run `lab up`") from None
+    return [
+        "ssh", "-F", "none", "-i", str(STATE / "key"), "-p", port,
+        "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
+        "-o", "ConnectTimeout=5", "lab@127.0.0.1",
+    ]  # fmt: skip
+
+
+def guest(node, *argv, timeout=20):
+    """Run argv in the node's Hyprland session and return its stdout."""
+    command = [*ssh_command(node), shlex.join(["in-session", *argv])]
+    try:
+        done = subprocess.run(
+            command, capture_output=True, text=True, timeout=timeout,
+            stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+    except subprocess.TimeoutExpired:
+        raise LabError(f"{node}: timed out: {shlex.join(argv)}") from None
+    if done.returncode:
+        raise LabError(f"{node}: {(done.stderr or done.stdout).strip()}")
+    return done.stdout
+
+
+def cursor(node):
+    position = json.loads(guest(node, "hyprctl", "cursorpos", "-j"))
+    return position["x"], position["y"]
+
+
+def problems(node):
+    """Read-only health check: a list of what is wrong with the node."""
+    if not pid_of(node):
+        return ["QEMU is not running"]
+    try:
+        monitors = json.loads(guest(node, "hyprctl", "monitors", "-j"))
+        mice = json.loads(guest(node, "hyprctl", "devices", "-j"))["mice"]
+        errors = guest(node, "hyprctl", "configerrors").strip()
+        guest(node, "ping", "-c1", "-W2", LAN_IP[PEER[node]])
+    except (LabError, ValueError) as error:
+        return [str(error)]
+    found = []
+    if len(monitors) != 1:
+        found.append(f"expected 1 monitor, found {len(monitors)}")
+    if not any("virtio-mouse" in mouse["name"] for mouse in mice):
+        found.append("the emulated mouse is missing")
+    if errors and errors != "no errors":
+        found.append(f"Hyprland config errors: {errors}")
+    return found
+
+
+def build(attribute, *extra):
+    return subprocess.run(
+        ["nix-build", str(VM_DIR), "-A", attribute, *extra],
+        check=True, stdout=subprocess.PIPE, text=True,
+    ).stdout.strip()  # fmt: skip
+
+
+def start_vm(node, resolution, public_key):
+    home = STATE / node
+    home.mkdir()
+    runner = build(node, "--out-link", str(home / "vm"))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    (home / "port").write_text(str(port))
+    width, height = resolution.split("x")
+    credential = base64.b64encode(
+        f"f+ /etc/ssh/authorized_keys.d/lab 0444 root root - {public_key}\n".encode()
+    ).decode()
+    options = [
+        "-display", "none", "-vga", "none",
+        "-device", f"virtio-gpu-pci,xres={width},yres={height}",
+        "-device", "virtio-mouse-pci",
+        "-serial", f"file:{home}/console.log",
+        "-qmp", f"unix:{home}/qmp,server=on,wait=off",
+        "-netdev", f"dgram,id=lan,local.type=unix,local.path={home}/lan,"
+        f"remote.type=unix,remote.path={STATE}/{PEER[node]}/lan",
+        "-device", f"virtio-net-pci,netdev=lan,mac={LAN_MAC[node]}",
+        "-smbios", "type=11,value=io.systemd.credential.binary:"
+        f"tmpfiles.extra={credential}",
+    ]  # fmt: skip
+    environment = os.environ | {
+        "TMPDIR": str(home),
+        "USE_TMPDIR": "1",
+        "QEMU_OPTS": " ".join(options),
+        "QEMU_NET_OPTS": f"hostfwd=tcp:127.0.0.1:{port}-:22",
+    }
+    with open(home / "qemu.log", "w") as log:
+        process = subprocess.Popen(
+            [f"{runner}/bin/run-{node}-vm"], env=environment, stdin=subprocess.DEVNULL,
+            stdout=log, stderr=log, start_new_session=True,
+        )  # fmt: skip
+    (home / "pid").write_text(str(process.pid))
+    return process
+
+
+def cmd_up(args):
+    if any(pid_of(node) for node in NODES):
+        raise LabError("already running; use `lab doctor`, or `lab down` first")
+    shutil.rmtree(STATE, ignore_errors=True)
+    STATE.mkdir(parents=True, mode=0o700)
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "lab", "-f", STATE / "key"],
+        check=True,
+    )
+    public_key = (STATE / "key.pub").read_text().strip()
+    resolutions = {"a": args.res_a, "b": args.res_b}
+    processes = {n: start_vm(n, resolutions[n], public_key) for n in NODES}
+    deadline = time.monotonic() + args.timeout
+    while True:
+        for node, process in processes.items():
+            if process.poll() is not None:
+                raise LabError(f"{node}: QEMU exited; see {STATE}/{node}/qemu.log")
+        found = {node: problems(node) for node in NODES}
+        if not any(found.values()):
+            break
+        if time.monotonic() > deadline:
+            raise LabError(f"not ready: {found}; logs are in {STATE}")
+        time.sleep(1)
+    print(f"ready: a and b (state in {STATE})")
+
+
+def cmd_down(_args):
+    for node in NODES:
+        if pid := pid_of(node):
+            os.kill(pid, signal.SIGTERM)
+            for _ in range(100):
+                if not pid_of(node):
+                    break
+                time.sleep(0.1)
+            else:
+                os.kill(pid, signal.SIGKILL)
+    shutil.rmtree(STATE, ignore_errors=True)
+    print("down")
+
+
+def cmd_doctor(_args):
+    healthy = True
+    for node in NODES:
+        found = problems(node)
+        healthy = healthy and not found
+        print(f"{node}: {'; '.join(found) or 'ok'}")
+    return 0 if healthy else 1
+
+
+def cmd_ssh(args):
+    command = shlex.join(["in-session", *args.command]) if args.command else ""
+    tty = [] if args.command else ["-t"]
+    base = ssh_command(args.node)
+    return subprocess.run([*base, *tty, *([command] if command else [])]).returncode
+
+
+def cmd_start(args):
+    guest(
+        args.node, "sh", "-c",
+        'unit=$1; shift; systemctl --user reset-failed "$unit" 2>/dev/null; '
+        'date +@%s.%6N > "$XDG_RUNTIME_DIR/$unit.since"; '
+        'exec systemd-run --user --quiet --unit="$unit" -E PATH -E WAYLAND_DISPLAY '
+        '-E HYPRLAND_INSTANCE_SIGNATURE -- "$@"',
+        "sh", args.unit, *args.command,
+    )  # fmt: skip
+
+
+def cmd_stop(args):
+    guest(args.node, "systemctl", "--user", "stop", args.unit)
+
+
+def cmd_logs(args):
+    output = guest(
+        args.node, "sh", "-c",
+        'since=$(cat "$XDG_RUNTIME_DIR/$1.since") && exec journalctl --no-pager '
+        '--quiet -o cat --since="$since" "_SYSTEMD_USER_UNIT=$1.service"',
+        "sh", args.unit,
+    )  # fmt: skip
+    print(output, end="")
+
+
+def cmd_copy(args):
+    """Stream a host file to a guest path, keeping it executable."""
+    with open(args.source, "rb") as source:
+        remote = 'mkdir -p "$(dirname "$1")" && cat > "$1" && chmod 755 "$1"'
+        command = shlex.join(["sh", "-c", remote, "sh", args.destination])
+        return subprocess.run([*ssh_command(args.node), command], stdin=source).returncode
+
+
+def cmd_move(args):
+    """Move in small steps, like a real mouse, not in one jump."""
+    steps = max(1, -(-max(abs(args.dx), abs(args.dy)) // args.step))
+    commands, sent = [], (0, 0)
+    for index in range(1, steps + 1):
+        target = (round(args.dx * index / steps), round(args.dy * index / steps))
+        commands += [
+            input_events(rel("x", target[0] - sent[0]), rel("y", target[1] - sent[1])),
+            0.008,
+        ]
+        sent = target
+    qmp(args.node, *commands)
+
+
+def cmd_button(args):
+    states = {"press": [True], "release": [False], "click": [True, False]}[args.action]
+    commands = []
+    for down in states:
+        commands += [input_events(button(args.button, down)), 0.05]
+    qmp(args.node, *commands)
+
+
+def cmd_scroll(args):
+    name = "wheel-down" if args.notches > 0 else "wheel-up"
+    commands = []
+    for _ in range(abs(args.notches)):
+        commands += [input_events(button(name, True)), input_events(button(name, False)), 0.02]
+    qmp(args.node, *commands)
+
+
+def cmd_cursor(args):
+    for node in [args.node] if args.node else NODES:
+        print(node, *cursor(node))
+
+
+def cmd_shot(args):
+    path = Path(args.path).resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    qmp(args.node, {"execute": "screendump",
+                    "arguments": {"filename": str(path), "format": "png"}})  # fmt: skip
+    print(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="lab", description=__doc__)
+    commands = parser.add_subparsers(required=True, metavar="COMMAND")
+
+    def add(name, function, help_text, node=True):
+        command = commands.add_parser(name, help=help_text)
+        command.set_defaults(function=function)
+        if node:
+            command.add_argument("node", choices=NODES)
+        return command
+
+    up = add("up", cmd_up, "build and boot both VMs, wait until usable", node=False)
+    up.add_argument("--res-a", default="1280x800")
+    up.add_argument("--res-b", default="1280x800")
+    up.add_argument("--timeout", type=int, default=120, help="seconds to wait after boot")
+    add("down", cmd_down, "stop both VMs and delete their state", node=False)
+    add("doctor", cmd_doctor, "read-only health check", node=False)
+    ssh = add("ssh", cmd_ssh, "run a command in the session, or open a shell")
+    ssh.add_argument("command", nargs=argparse.REMAINDER)
+    start = add("start", cmd_start, "run a command in the background as UNIT")
+    start.add_argument("unit")
+    start.add_argument("command", nargs=argparse.REMAINDER)
+    for name, function, text in (
+        ("stop", cmd_stop, "stop UNIT"),
+        ("logs", cmd_logs, "print UNIT's output since its last start"),
+    ):
+        add(name, function, text).add_argument("unit")
+    copy = add("copy", cmd_copy, "copy a host file into the VM")
+    copy.add_argument("source")
+    copy.add_argument("destination")
+    move = add("move", cmd_move, "move the physical mouse by DX DY pixels")
+    move.add_argument("dx", type=int)
+    move.add_argument("dy", type=int)
+    move.add_argument("--step", type=int, default=10, help="pixels per event (default 10)")
+    for name in ("click", "press", "release"):
+        command = add(name, cmd_button, f"{name} a mouse button")
+        command.set_defaults(action=name)
+        command.add_argument("button", nargs="?", default="left",
+                             choices=("left", "middle", "right"))  # fmt: skip
+    scroll = add("scroll", cmd_scroll, "scroll; positive is down")
+    scroll.add_argument("notches", type=int)
+    where = add("cursor", cmd_cursor, "print cursor positions", node=False)
+    where.add_argument("node", nargs="?", choices=NODES)
+    add("shot", cmd_shot, "save a PNG of the screen").add_argument("path")
+
+    args = parser.parse_args()
+    try:
+        return args.function(args)
+    except (LabError, OSError, subprocess.CalledProcessError) as error:
+        print(f"lab: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

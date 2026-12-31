@@ -20,3 +20,6 @@ devenv.local.yaml
 
 # Linked from pinned sources by devenv
 /.agents/skills/blood
+
+# Verification evidence
+/artifacts/

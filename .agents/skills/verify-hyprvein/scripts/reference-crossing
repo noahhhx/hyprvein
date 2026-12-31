@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Prove the VM lab by crossing from a to b and back with lan-mouse.
+# Needs a running lab. Usage: reference-crossing [EVIDENCE_DIR]
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
+out=${1:-$root/artifacts/verify/reference-crossing-$(date +%Y%m%d-%H%M%S)}
+mkdir -p "$out"
+exec > >(tee "$out/transcript.txt") 2>&1
+
+lab() { "$root/vm/lab" "$@"; }
+at() { lab cursor "$1" | cut -d' ' -f2-; }
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; exit 1; }
+expect() { [[ $2 == "$3" ]] && pass "$1: $2" || fail "$1: got '$2', want '$3'"; }
+eventually() { # description, then a command to retry for up to 10 s
+  local what=$1 deadline=$((SECONDS + 10)); shift
+  until "$@"; do ((SECONDS < deadline)) || fail "$what"; sleep 0.2; done
+  pass "$what"
+}
+logged() { lab logs "$1" "$2" | grep -E "$3" >/dev/null; }
+
+finish() {
+  for node in a b; do
+    lab logs $node lan-mouse > "$out/$node-lan-mouse.log" || true
+    lab stop $node lan-mouse || true
+  done
+  lab ssh b sudo cat /tmp/lan.pcap > "$out/lan.pcap" || true
+  lab stop b tcpdump || true
+  lab stop b wev || true
+  echo "evidence: $out"
+}
+
+lab doctor
+lan_mouse=$(nix-build "$root/vm" -A lan-mouse --no-out-link)/bin/lan-mouse
+trap finish EXIT
+
+lab start b tcpdump sudo tcpdump -i eth1 -U -w /tmp/lan.pcap udp port 4242
+lab start b wev stdbuf -oL wev
+for node in a b; do
+  if [[ $node == a ]]; then side=right peer=b; else side=left peer=a; fi
+  printf '[[clients]]\nposition = "%s"\nhostname = "%s"\nactivate_on_startup = true\n' \
+    $side $peer > "$out/$node-config.toml"
+  # A fresh identity each run, so the unpaired check is real.
+  lab ssh $node rm -rf .config/lan-mouse
+  lab copy $node "$out/$node-config.toml" .config/lan-mouse/config.toml
+  lab start $node lan-mouse "$lan_mouse" \
+    --capture-backend layer-shell --emulation-backend wlroots daemon
+  edge_ready() { lab ssh $node hyprctl layers | grep "LAN Mouse" >/dev/null; }
+  eventually "$node: edge surface is mapped" edge_ready
+done
+
+fingerprint() {
+  lab ssh "$1" cat .config/lan-mouse/lan-mouse.pem | python3 -c '
+import hashlib, re, ssl, sys
+cert = re.search("-----BEGIN CERT.*?-----END CERTIFICATE-----", sys.stdin.read(), re.S)[0]
+print(hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert)).digest().hex(":"))'
+}
+
+echo "--- unpaired: b must refuse"
+lab move a -10000 -10000
+lab move a 600 300
+before=$(at b)
+lab move a 1000 0
+refused() { logged a lan-mouse 'failed to connect'; }
+eventually "a: connection refused" refused
+expect "b: cursor did not move" "$(at b)" "$before"
+
+echo "--- paired: cross a -> b"
+lab ssh b "$lan_mouse" cli authorize-key a "$(fingerprint a)"
+lab ssh a "$lan_mouse" cli authorize-key b "$(fingerprint b)"
+crossed() { # the first push only opens the connection
+  lab move a -100 0; lab move a 200 0; sleep 0.3; [[ $(at b) != "$before" ]]
+}
+eventually "b: cursor moved by a's mouse" crossed
+lab move a 10000 10000 --step 100 # b's far corner: a known position
+sleep 0.3
+lab move a -600 -400
+sleep 0.3
+read -r bx by <<< "$(at b)"
+held=$(at a)
+lab shot a "$out/crossed-a.png"
+lab shot b "$out/crossed-b.png"
+lab move a 200 50
+sleep 0.3
+expect "b: follows a's mouse exactly" "$(at b)" "$((bx + 200)) $((by + 50))"
+expect "a: cursor stays put" "$(at a)" "$held"
+
+echo "--- buttons and scrolling arrive on b"
+lab click a right
+lab scroll a 1
+right_click() { logged b wev 'button: 273 .*pressed'; }
+wheel() { logged b wev 'axis: 0 \(vertical\), value: [1-9]'; }
+eventually "b: right click" right_click
+eventually "b: wheel down" wheel
+lab logs b wev | grep wl_pointer > "$out/b-wev.log"
+
+echo "--- return b -> a"
+lab move a -3000 0
+sleep 0.3
+parked=$(at b)
+before=$(at a)
+lab move a 0 -50
+sleep 0.3
+[[ $(at a) != "$before" ]] && pass "a: has its cursor back" || fail "a: cursor is still held"
+expect "b: no longer follows" "$(at b)" "$parked"
+lab shot a "$out/returned-a.png"
+lab shot b "$out/returned-b.png"
+echo "ALL PASS"
