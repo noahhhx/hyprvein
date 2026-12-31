@@ -23,7 +23,7 @@ priv const NAME: [u8; 8] = b"hyprvein"
 priv const VIRTUAL: u32 = 1
 priv const PHYSICAL: u32 = 2
 
-/// Kinds of input held for a frame, beside `hyprvein.native.MOTION`, `BUTTON`, `KEY` and `SCROLL_STOP`.
+/// Kinds of input held for a frame, beside `native.MOTION`, `BUTTON`, `KEY` and `SCROLL_STOP`.
 priv const DELTA: u32 = 100
 priv const DISCRETE: u32 = 101
 

@@ -9,9 +9,6 @@
 namespace hyprvein.wayland
 
 pub const DISPLAY: u32 = 1
-/// Ids we make count up from here, one at a time, because the compositor refuses an id that
-/// skips ahead.
-pub const FIRST_ID: u32 = 2
 pub const HEADER: u64 = 8
 /// libwayland's limit on one message.
 pub const MAX_MESSAGE: u64 = 4096
