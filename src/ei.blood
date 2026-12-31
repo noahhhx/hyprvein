@@ -1,0 +1,770 @@
+/// EI, the protocol Hyprland hands captured input over with, from the receiving end.
+///
+/// A message is a u64 object id, a u32 length counting its 16-byte header and a u32 opcode, then
+/// arguments in words: a u64 takes two, a float is an f32 and a string is as in Wayland. File
+/// descriptors travel beside the bytes. An opcode is the message's index in its interface in
+/// libei 1.6.0's proto/protocol.xml. The server makes ids from SERVER_IDS up.
+///
+/// `Receiver` does what libei 1.6.0 does for a receiver context, then what the C shim did with
+/// libei's events, so Hyprland sees the same client and hyprvein gets the same input.
+namespace hyprvein.ei
+
+pub const HEADER: u64 = 16
+/// libei's limit on one message.
+pub const MAX_MESSAGE: u64 = 1_048_576
+pub const SERVER_IDS: u64 = 0xff00_0000_0000_0000
+priv const OBJECTS: u64 = 64
+priv const PENDING: u64 = 256
+/// `ei_handshake.context_type.receiver`
+priv const RECEIVER: u32 = 1
+priv const NAME: [u8; 8] = b"hyprvein"
+
+/// `ei_device.device_type`
+priv const VIRTUAL: u32 = 1
+priv const PHYSICAL: u32 = 2
+
+/// Kinds of input held for a frame, beside `hyprvein.native.MOTION`, `BUTTON`, `KEY` and `SCROLL_STOP`.
+priv const DELTA: u32 = 100
+priv const DISCRETE: u32 = 101
+
+@derive(Copy, Eq)
+pub enum Iface {
+    Handshake
+    Connection
+    Callback
+    Pingpong
+    Seat
+    Device
+    Pointer
+    PointerAbsolute
+    Scroll
+    Button
+    Keyboard
+    Touchscreen
+    Text
+}
+
+priv const IFACES: [Iface; 13] = [
+    Iface.Handshake, Iface.Connection, Iface.Callback, Iface.Pingpong, Iface.Seat, Iface.Device, Iface.Pointer,
+    Iface.PointerAbsolute, Iface.Scroll, Iface.Button, Iface.Keyboard, Iface.Touchscreen, Iface.Text,
+]
+/// The versions libei 1.6.0 supports and announces.
+priv const LIBEI: [u32; 13] = [1, 1, 1, 1, 2, 3, 1, 1, 1, 1, 1, 2, 1]
+/// How many events each interface has.
+priv const EVENTS: [u32; 13] = [3, 4, 1, 0, 5, 13, 2, 2, 4, 2, 4, 5, 3]
+
+pub fn Iface.index(i: Iface) -> u64 {
+    match i {
+        .Handshake => 0,
+        .Connection => 1,
+        .Callback => 2,
+        .Pingpong => 3,
+        .Seat => 4,
+        .Device => 5,
+        .Pointer => 6,
+        .PointerAbsolute => 7,
+        .Scroll => 8,
+        .Button => 9,
+        .Keyboard => 10,
+        .Touchscreen => 11,
+        .Text => 12,
+    }
+}
+
+pub fn Iface.bit(i: Iface) -> u32 { 1u32 << i.index().to_u32() }
+
+pub fn Iface.name(i: Iface) -> [u8] {
+    match i {
+        .Handshake => b"ei_handshake",
+        .Connection => b"ei_connection",
+        .Callback => b"ei_callback",
+        .Pingpong => b"ei_pingpong",
+        .Seat => b"ei_seat",
+        .Device => b"ei_device",
+        .Pointer => b"ei_pointer",
+        .PointerAbsolute => b"ei_pointer_absolute",
+        .Scroll => b"ei_scroll",
+        .Button => b"ei_button",
+        .Keyboard => b"ei_keyboard",
+        .Touchscreen => b"ei_touchscreen",
+        .Text => b"ei_text",
+    }
+}
+
+/// Told to the server in the handshake: what hyprvein uses, and what libeis requires.
+priv fn Iface.announced(i: Iface) -> bool { !(i is .Handshake | .PointerAbsolute | .Touchscreen | .Text) }
+
+/// What a device can have. libei accepts all of them, so the receiver does too.
+priv fn Iface.on_device(i: Iface) -> bool { i is .Pointer | .PointerAbsolute | .Scroll | .Button | .Keyboard | .Touchscreen | .Text }
+
+priv fn named(b: [u8]) -> Option<Iface> {
+    for i in IFACES {
+        if i.name().eq(b) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn text(b: [u8]) -> str { std.text.from_utf8_lossy(b) }
+
+/// libei's device states, numbered as libei numbers them in its messages.
+@derive(Copy, Eq)
+priv enum State {
+    New
+    Paused
+    Resumed
+    Emulating
+    RemovedFromClient
+    Dead
+}
+
+priv fn State.code(s: State) -> u32 {
+    match s {
+        .New => 0,
+        .Paused => 1,
+        .Resumed => 2,
+        .Emulating => 3,
+        .RemovedFromClient => 4,
+        .Dead => 6,
+    }
+}
+
+@derive(Copy)
+priv struct Obj {
+    id: u64 = 0
+    iface: Iface = Iface.Handshake
+    version: u32 = 0
+    /// The seat or device it belongs to, as an index.
+    of: u64 = 0
+    live: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct Region {
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+}
+
+priv struct Seat {
+    id: u64 = 0
+    live: bool = false
+    named: bool = false
+    done: bool = false
+    /// Capability masks by interface, as the server sent them.
+    caps: [u64; 13] = [0; 13]
+    bound: u64 = 0
+}
+
+pub struct Device {
+    priv id: u64 = 0
+    priv seat: u64 = 0
+    priv live: bool = false
+    priv state: State = State.New
+    priv kind: u32 = 0
+    priv width: u32 = 0
+    priv height: u32 = 0
+    /// `Iface.bit`s of the interfaces it had at `done`.
+    priv caps: u32 = 0
+    /// Interface objects, by `Iface.index`.
+    priv ifaces: [u64; 13] = [0; 13]
+    pub regions: Vec<Region> = []
+    priv mapping: bool = false
+}
+
+/// Input held until its device's frame.
+@derive(Copy)
+priv struct Pend {
+    dev: u64
+    kind: u32
+    code: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+
+@derive(Copy, Eq)
+pub enum Step {
+    /// Every whole message was handled.
+    More
+    /// A pointer device was added: place the barrier from its regions, then dispatch on.
+    Place(u64)
+    Dead
+}
+
+pub struct Receiver {
+    priv versions: [u32; 13] = LIBEI
+    priv objs: Vec<Obj>
+    priv seats: Vec<Seat> = []
+    pub devices: Vec<Device> = []
+    priv pend: Vec<Pend>
+    priv connection: u64 = 0
+    priv connected: bool = false
+    pub dead: bool = false
+    /// What libei would have logged on the way out.
+    pub why: str = ""
+    /// The server said goodbye, rather than an error.
+    pub clean: bool = false
+    /// A capture is under way: the pointer started emulating and hasn't stopped.
+    priv emulating: bool = false
+    priv scroll_x: f64 = 0.0
+    priv scroll_y: f64 = 0.0
+    priv scrolled: bool = false
+    priv wheel: bool = false
+}
+
+pub fn Receiver.new() -> Receiver {
+    let r = Receiver { objs: Vec.filled(OBJECTS, Obj {}), pend: Vec.with_capacity(PENDING) }
+    r.objs[0] = Obj { iface: .Handshake, version: 1, live: true }
+    r
+}
+
+priv fn Receiver.fail(mut r: Receiver, why: str) -> Step {
+    r.dead = true
+    r.why = why.clone()
+    .Dead
+}
+
+priv fn Receiver.find(r: Receiver, id: u64) -> Option<u64> {
+    for i in 0..OBJECTS {
+        if r.objs[i].live && r.objs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Receiver.register(mut r: Receiver, id: u64, iface: Iface, version: u32, of: u64) -> bool {
+    for i in 0..OBJECTS {
+        if !r.objs[i].live {
+            r.objs[i] = Obj { id, iface, version, of, live: true }
+            return true
+        }
+    }
+    let _ = r.fail("too many objects")
+    false
+}
+
+priv fn Receiver.unregister(mut r: Receiver, id: u64) {
+    if r.find(id) is .Some(i) { r.objs[i].live = false }
+}
+
+/// A new object the server made must have a server id and a version both sides speak.
+priv fn Receiver.check_new(mut r: Receiver, id: u64, iface: Iface, version: u32) -> bool {
+    if id < SERVER_IDS {
+        let _ = r.fail("Received invalid object id $id.")
+        return false
+    }
+    if r.versions[iface.index()] < version {
+        let _ = r.fail("Received invalid version $version for object id $id.")
+        return false
+    }
+    true
+}
+
+priv fn begin(mut tx: std.bytes.Bytes, id: u64, opcode: u32) -> u64 {
+    let at = tx.len()
+    tx.push_u64_le(id)
+    tx.push_u32_le(0)
+    tx.push_u32_le(opcode)
+    at
+}
+
+priv fn finish(mut tx: std.bytes.Bytes, at: u64) { tx.put_u32_le(at + 8, (tx.len() - at).to_u32()) }
+
+priv fn request(mut tx: std.bytes.Bytes, id: u64, opcode: u32) { finish(mut tx, begin(mut tx, id, opcode)) }
+
+/// Handle the whole messages in `data[at..end]`, moving `at` past them. Captured input goes to
+/// `q`, stamped `now_us`; replies go to `tx`.
+pub fn Receiver.dispatch(mut r: Receiver, data: [u8], mut at: u64, end: u64, now_us: u64, mut q: hyprvein.native.Queue, mut tx: std.bytes.Bytes) -> Step {
+    while !r.dead && end - at >= HEADER {
+        let len = std.bytes.load_u32_le(data, at + 8).to_u64()
+        if len < HEADER || len > MAX_MESSAGE { return r.fail("invalid message length $len") }
+        if end - at < len { return .More }
+        let id = std.bytes.load_u64_le(data, at)
+        let opcode = std.bytes.load_u32_le(data, at + 12)
+        let c = hyprvein.words.Cursor { at: at + HEADER, end: at + len }
+        at += len
+        let step = r.handle(id, opcode, data, c, now_us, mut q, mut tx)
+        if step != Step.More { return step }
+    }
+    if r.dead { .Dead } else { .More }
+}
+
+priv fn Receiver.handle(mut r: Receiver, id: u64, opcode: u32, data: [u8], move c: hyprvein.words.Cursor, now: u64, mut q: hyprvein.native.Queue, mut tx: std.bytes.Bytes) -> Step {
+    // libei skips messages for objects it doesn't know, or no longer does.
+    let .Some(o) = r.find(id) else { return .More }
+    let obj = r.objs[o]
+    let n = EVENTS[obj.iface.index()]
+    if opcode >= n { return r.fail("opcode $opcode exceeds interface ${text(obj.iface.name())} method count $n") }
+    let since: u32 = if (obj.iface == Iface.Device && opcode == 12) || (obj.iface == Iface.Touchscreen && opcode == 4) { 2 } else { 1 }
+    if obj.version < since { return r.fail("Opcode $opcode not supported in this interface version") }
+    match obj.iface {
+        .Handshake => r.on_handshake(opcode, data, c, mut tx),
+        .Connection => r.on_connection(opcode, data, c, mut tx),
+        .Seat => r.on_seat(obj.of, opcode, data, c, now, mut q, mut tx),
+        .Device => r.on_device(obj.of, opcode, data, c, now, mut q, mut tx),
+        .Callback | .Pingpong => .More,
+        _ => r.on_input(obj, opcode, data, c, now, mut q),
+    }
+}
+
+priv fn Receiver.truncated(mut r: Receiver) -> Step { r.fail("Message truncated") }
+
+priv fn Receiver.on_handshake(mut r: Receiver, opcode: u32, data: [u8], move c: hyprvein.words.Cursor, mut tx: std.bytes.Bytes) -> Step {
+    if opcode == 0 {
+        let version = c.u32(data)
+        if c.bad { return r.truncated() }
+        let v = std.num.min(version, r.versions[0])
+        r.versions[0] = v
+        r.objs[0].version = v
+        let a = begin(mut tx, 0, 0)
+        tx.push_u32_le(v)
+        finish(mut tx, a)
+        let b = begin(mut tx, 0, 2)
+        tx.push_u32_le(RECEIVER)
+        finish(mut tx, b)
+        let d = begin(mut tx, 0, 3)
+        hyprvein.words.string(mut tx, NAME)
+        finish(mut tx, d)
+        for i in IFACES {
+            if i.announced() {
+                let e = begin(mut tx, 0, 4)
+                hyprvein.words.string(mut tx, i.name())
+                tx.push_u32_le(r.versions[i.index()])
+                finish(mut tx, e)
+            }
+        }
+        request(mut tx, 0, 1)
+    } else if opcode == 1 {
+        let (from, to) = c.string(data)
+        let version = c.u32(data)
+        if c.bad { return r.truncated() }
+        if named(data[from..to]) is .Some(i) && i != Iface.Handshake {
+            r.versions[i.index()] = std.num.min(version, r.versions[i.index()])
+        }
+    } else {
+        let _serial = c.u32(data)
+        let id = c.u64(data)
+        let version = c.u32(data)
+        if c.bad { return r.truncated() }
+        r.objs[0].live = false
+        // libei compares the connection's version with the handshake's.
+        if r.versions[0] < version { return r.fail("Received invalid version $version for object id $id.") }
+        if !r.register(id, .Connection, version, 0) { return .Dead }
+        r.connection = id
+        r.connected = true
+    }
+    .More
+}
+
+priv fn Receiver.on_connection(mut r: Receiver, opcode: u32, data: [u8], move c: hyprvein.words.Cursor, mut tx: std.bytes.Bytes) -> Step {
+    if opcode == 0 {
+        let _serial = c.u32(data)
+        let reason = c.u32(data)
+        let (from, to) = c.string(data)
+        if c.bad { return r.truncated() }
+        r.clean = reason == 0
+        return r.fail(if reason == 0 { "Disconnected by EIS" } else { text(data[from..to]) })
+    } else if opcode == 1 {
+        let id = c.u64(data)
+        let version = c.u32(data)
+        if c.bad { return r.truncated() }
+        if !r.check_new(id, .Seat, version) { return .Dead }
+        let s = r.seats.len()
+        r.seats.push(Seat { id, live: true })
+        if !r.register(id, .Seat, version, s) { return .Dead }
+    } else if opcode == 3 {
+        let id = c.u64(data)
+        let version = c.u32(data)
+        if c.bad { return r.truncated() }
+        if !r.check_new(id, .Pingpong, version) { return .Dead }
+        let at = begin(mut tx, id, 0)
+        tx.push_u64_le(0)
+        finish(mut tx, at)
+    }
+    .More
+}
+
+priv fn Receiver.on_seat(mut r: Receiver, s: u64, opcode: u32, data: [u8], move c: hyprvein.words.Cursor, now: u64, mut q: hyprvein.native.Queue, mut tx: std.bytes.Bytes) -> Step {
+    if opcode == 0 {
+        let _serial = c.u32(data)
+        if c.bad { return r.truncated() }
+        r.remove_seat(s, mut tx)
+    } else if opcode == 1 {
+        let _ = c.string(data)
+        if c.bad { return r.truncated() }
+        if r.seats[s].named { return r.fail("EIS sent the seat name twice") }
+        r.seats[s].named = true
+    } else if opcode == 2 {
+        let mask = c.u64(data)
+        let (from, to) = c.string(data)
+        if c.bad { return r.truncated() }
+        let .Some(i) = named(data[from..to]) else { return r.fail("EIS sent an unsupported interface ${text(data[from..to])}") }
+        if r.seats[s].caps[i.index()] != 0 { return r.fail("EIS sent the seat capabilities for ${text(i.name())} twice") }
+        r.seats[s].caps[i.index()] = mask
+    } else if opcode == 3 {
+        r.seats[s].done = true
+        let caps = r.seats[s].caps
+        let mask = r.seats[s].bound | caps[Iface.Pointer.index()] | caps[Iface.Button.index()] | caps[Iface.Scroll.index()] | caps[Iface.Keyboard.index()]
+        if mask != r.seats[s].bound {
+            r.seats[s].bound = mask
+            let at = begin(mut tx, r.seats[s].id, 1)
+            tx.push_u64_le(mask)
+            finish(mut tx, at)
+        }
+    } else {
+        let id = c.u64(data)
+        let version = c.u32(data)
+        if c.bad { return r.truncated() }
+        if !r.check_new(id, .Device, version) { return .Dead }
+        let d = r.free_device()
+        r.devices[d] = Device { id, seat: s, live: true }
+        if !r.register(id, .Device, version, d) { return .Dead }
+    }
+    .More
+}
+
+priv fn Receiver.free_device(mut r: Receiver) -> u64 {
+    for d in 0..r.devices.len() {
+        if !r.devices[d].live { return d }
+    }
+    r.devices.push(Device {})
+    r.devices.len() - 1
+}
+
+priv fn Receiver.on_device(mut r: Receiver, d: u64, opcode: u32, data: [u8], move c: hyprvein.words.Cursor, now: u64, mut q: hyprvein.native.Queue, mut tx: std.bytes.Bytes) -> Step {
+    if opcode == 0 {
+        let _serial = c.u32(data)
+        if c.bad { return r.truncated() }
+        r.removed_by_server(d)
+    } else if opcode == 1 {
+        let _ = c.string(data)
+        if c.bad { return r.truncated() }
+    } else if opcode == 2 {
+        let kind = c.u32(data)
+        if c.bad { return r.truncated() }
+        if r.devices[d].kind != 0 { return r.fail("EIS sent the device type twice") }
+        if kind == VIRTUAL || kind == PHYSICAL { r.devices[d].kind = kind }
+    } else if opcode == 3 {
+        let w = c.u32(data)
+        let h = c.u32(data)
+        if c.bad { return r.truncated() }
+        if r.devices[d].width != 0 || r.devices[d].height != 0 { return r.fail("EIS sent the device type twice") }
+        if r.devices[d].kind == PHYSICAL {
+            r.devices[d].width = w
+            r.devices[d].height = h
+        }
+    } else if opcode == 4 {
+        let x = c.u32(data)
+        let y = c.u32(data)
+        let w = c.u32(data)
+        let h = c.u32(data)
+        let area = Region { x, y, w, h }
+        let _scale = c.f32(data)
+        if c.bad { return r.truncated() }
+        r.devices[d].mapping = false
+        if r.devices[d].state == State.New { r.devices[d].regions.push(area) }
+    } else if opcode == 5 {
+        let id = c.u64(data)
+        let (from, to) = c.string(data)
+        let version = c.u32(data)
+        if c.bad { return r.truncated() }
+        if id < SERVER_IDS { return r.fail("Received invalid object id $id.") }
+        let found = named(data[from..to])
+        let .Some(i) = found else { return r.fail("Unsupported interface '${text(data[from..to])}' on device") }
+        if !i.on_device() { return r.fail("Unsupported interface '${text(data[from..to])}' on device") }
+        if !r.check_new(id, i, version) { return .Dead }
+        if r.devices[d].ifaces[i.index()] != 0 { return r.fail("Duplicate ${text(i.name())} interface object on device") }
+        if !r.register(id, i, version, d) { return .Dead }
+        r.devices[d].ifaces[i.index()] = id
+    } else if opcode == 6 {
+        return r.done(d, now, mut q)
+    } else if opcode == 7 || opcode == 8 {
+        let _serial = c.u32(data)
+        if c.bad { return r.truncated() }
+        r.devices[d].state = if opcode == 7 { State.Resumed } else { State.Paused }
+        r.frame(d, now, now, mut q)
+    } else if opcode == 9 {
+        let _serial = c.u32(data)
+        let sequence = c.u32(data)
+        if c.bad { return r.truncated() }
+        let state = r.devices[d].state
+        if state == State.Resumed {
+            r.frame(d, now, now, mut q)
+            // The keyboard starts too, but only the pointer says which activation this is.
+            if r.has(d, .Pointer) {
+                r.emulating = true
+                q.push(hyprvein.native.Event { kind: hyprvein.native.ENTER, code: sequence }, now)
+            }
+            r.devices[d].state = State.Emulating
+        } else if state != State.RemovedFromClient {
+            return r.fail("Invalid device state ${state.code()} for a start_emulating event (sequence $sequence)")
+        }
+    } else if opcode == 10 {
+        let _serial = c.u32(data)
+        if c.bad { return r.truncated() }
+        let state = r.devices[d].state
+        if state == State.Emulating {
+            r.frame(d, now, now, mut q)
+            if r.has(d, .Pointer) { r.emulating = false }
+            r.devices[d].state = State.Resumed
+        } else if state != State.RemovedFromClient {
+            return r.fail("Invalid device state ${state.code()} for a stop_emulating event")
+        }
+    } else if opcode == 11 {
+        let _serial = c.u32(data)
+        let time = c.u64(data)
+        if c.bad { return r.truncated() }
+        if !r.emulating_or_late(d, "frame") { return .Dead }
+        if r.devices[d].state == State.Emulating { r.frame(d, time, now, mut q) }
+    } else {
+        let _ = c.string(data)
+        if c.bad { return r.truncated() }
+        if r.devices[d].mapping { return r.fail("EIS sent the region mapping_id twice") }
+        r.devices[d].mapping = true
+    }
+    .More
+}
+
+priv fn Receiver.has(r: Receiver, d: u64, i: Iface) -> bool { r.devices[d].caps & i.bit() != 0 }
+
+/// libei takes input only while its device emulates, and ignores it once it let the device
+/// go. Anything else ends the connection.
+priv fn Receiver.emulating_or_late(mut r: Receiver, d: u64, what: str) -> bool {
+    let state = r.devices[d].state
+    if state == State.Emulating || state == State.RemovedFromClient { return true }
+    let _ = r.fail("Invalid device state ${state.code()} for a $what event")
+    false
+}
+
+priv fn Receiver.done(mut r: Receiver, d: u64, now: u64, mut q: hyprvein.native.Queue) -> Step {
+    let dev = r.devices[d].kind
+    let sized = r.devices[d].width != 0 || r.devices[d].height != 0
+    let whole = r.devices[d].width != 0 && r.devices[d].height != 0
+    if dev == PHYSICAL && !whole { return r.fail("missing width/height for physical device") }
+    if dev == VIRTUAL && sized { return r.fail("no width/height allowed for virtual device") }
+    if dev != PHYSICAL && dev != VIRTUAL { return r.fail("Unsupported device type ${dev}d") }
+    let caps: u32 = 0
+    for i in IFACES {
+        if i.on_device() && r.devices[d].ifaces[i.index()] != 0 { caps |= i.bit() }
+    }
+    // libei rejects a device with nothing it knows, and leaves it new.
+    if caps == 0 { return .More }
+    r.devices[d].caps = caps
+    r.devices[d].state = State.Paused
+    if !r.has(d, .Keyboard) { return .Place(d) }
+    // Hyprland replaced the keyboard mid-capture: no more keys until the next one.
+    if r.emulating { q.push(hyprvein.native.Event { kind: hyprvein.native.KEYS_LOST }, now) }
+    .More
+}
+
+priv fn Receiver.on_input(mut r: Receiver, obj: Obj, opcode: u32, data: [u8], move c: hyprvein.words.Cursor, now: u64, mut q: hyprvein.native.Queue) -> Step {
+    let d = obj.of
+    if opcode == 0 {
+        let _serial = c.u32(data)
+        if c.bad { return r.truncated() }
+        r.unregister(obj.id)
+        r.devices[d].ifaces[obj.iface.index()] = 0
+        return .More
+    }
+    let p = Pend { dev: d, kind: 0 }
+    let what = ""
+    let lacks = ""
+    match obj.iface {
+        .Pointer => {
+            let x = c.f32(data)
+            let y = c.f32(data)
+            p = Pend { kind: hyprvein.native.MOTION, x, y, ..p }
+            what = "pointer rel"
+            lacks = "Pointer rel event for non-pointer device"
+        },
+        .PointerAbsolute => {
+            let x = c.f32(data)
+            let y = c.f32(data)
+            p = Pend { x, y, ..p }
+            what = "pointer abs"
+            lacks = "Pointer abs event for non-pointer device"
+        },
+        .Scroll => {
+            if opcode == 1 {
+                let x = c.f32(data)
+                let y = c.f32(data)
+                p = Pend { kind: DELTA, x, y, ..p }
+                lacks = "Scroll event for non-scroll device"
+                what = "pointer scroll"
+            } else if opcode == 2 {
+                let _ = c.u32(data)
+                let _ = c.u32(data)
+                p = Pend { kind: DISCRETE, ..p }
+                lacks = "Scroll discrete event for non-scroll device"
+                what = "pointer scroll discrete"
+            } else {
+                let x = c.u32(data)
+                let y = c.u32(data)
+                let cancel = c.u32(data)
+                // A cancel is an event the shim ignored.
+                if cancel == 0 { p = Pend { kind: hyprvein.native.SCROLL_STOP, x: if x != 0 { 1.0 } else { 0.0 }, y: if y != 0 { 1.0 } else { 0.0 }, ..p } }
+                lacks = "Scroll stop event for non-scroll device"
+                what = "pointer scroll discrete"
+            }
+        },
+        .Button => {
+            let code = c.u32(data)
+            let state = c.u32(data)
+            p = Pend { kind: hyprvein.native.BUTTON, code, x: if state != 0 { 1.0 } else { 0.0 }, ..p }
+            lacks = "Button event for non-button device"
+            what = "pointer button"
+        },
+        .Keyboard => {
+            if opcode == 1 {
+                let _ = c.u32(data)
+                let _ = c.u32(data)
+                return if c.bad { r.truncated() } else { .More }
+            }
+            if opcode == 3 {
+                for _ in 0..5 { let _ = c.u32(data) }
+                if c.bad { return r.truncated() }
+                if !r.has(d, .Keyboard) { return r.fail("Modifier event for non-keyboard device") }
+                r.frame(d, now, now, mut q)
+                return .More
+            }
+            let code = c.u32(data)
+            let state = c.u32(data)
+            p = Pend { kind: hyprvein.native.KEY, code, x: if state != 0 { 1.0 } else { 0.0 }, ..p }
+            lacks = "Key event for non-keyboard device"
+            what = "key"
+        },
+        .Touchscreen => {
+            let _ = c.u32(data)
+            if opcode == 1 || opcode == 2 {
+                let _ = c.f32(data)
+                let _ = c.f32(data)
+            }
+            lacks = "Touch event for non-touch device"
+            what = "touch"
+        },
+        _ => {
+            if opcode == 1 {
+                let _ = c.u32(data)
+                let _ = c.u32(data)
+            } else {
+                let _ = c.string(data)
+            }
+            lacks = "Text event for non-text device"
+            what = "text"
+        },
+    }
+    if c.bad { return r.truncated() }
+    if !r.has(d, obj.iface) { return r.fail(lacks) }
+    if !r.emulating_or_late(d, what) { return .Dead }
+    if r.devices[d].state != State.Emulating { return .More }
+    if obj.iface == Iface.PointerAbsolute && !r.in_region(d, p.x, p.y) { return r.fail("abs position outside regions") }
+    if p.kind == 0 { return .More }
+    if r.pend.len() == PENDING { return r.fail("too much input without a frame") }
+    r.pend.push(p)
+    .More
+}
+
+priv fn Receiver.in_region(r: Receiver, d: u64, x: f64, y: f64) -> bool {
+    if r.devices[d].regions.is_empty() { return true }
+    for g in r.devices[d].regions {
+        if x >= g.x.to_f64() && x < g.x.to_f64() + g.w.to_f64() && y >= g.y.to_f64() && y < g.y.to_f64() + g.h.to_f64() { return true }
+    }
+    false
+}
+
+/// Hand over the input `d` held, stamped `time`. libei drops a frame with nothing in it.
+priv fn Receiver.frame(mut r: Receiver, d: u64, time: u64, now: u64, mut q: hyprvein.native.Queue) {
+    let kept: u64 = 0
+    for i in 0..r.pend.len() {
+        let p = r.pend[i]
+        if p.dev == d {
+            r.deliver(p, time, now, mut q)
+        } else {
+            r.pend[kept] = p
+            kept += 1
+        }
+    }
+    if kept == r.pend.len() { return }
+    r.pend.truncate(kept)
+    if !r.scrolled { return }
+    q.push(hyprvein.native.Event { kind: hyprvein.native.SCROLL, code: if r.wheel { 1 } else { 0 }, x: r.scroll_x, y: r.scroll_y, sent_us: time }, now)
+    r.scroll_x = 0.0
+    r.scroll_y = 0.0
+    r.scrolled = false
+    r.wheel = false
+}
+
+priv fn Receiver.deliver(mut r: Receiver, p: Pend, time: u64, now: u64, mut q: hyprvein.native.Queue) {
+    if p.kind == DELTA {
+        r.scroll_x += p.x
+        r.scroll_y += p.y
+        r.scrolled = true
+    } else if p.kind == DISCRETE {
+        // Hyprland sends a wheel step as a delta plus a discrete event; only the wheel has the latter.
+        r.wheel = true
+    } else {
+        // The delta before a stop is zero.
+        if p.kind == hyprvein.native.SCROLL_STOP { r.scrolled = false }
+        q.push(hyprvein.native.Event { kind: p.kind, code: p.code, x: p.x, y: p.y, sent_us: time }, now)
+    }
+}
+
+priv fn Receiver.removed_by_server(mut r: Receiver, d: u64) {
+    let state = r.devices[d].state
+    if state == State.New || state == State.Dead { return }
+    r.pend.retain { p => p.dev != d }
+    for i in IFACES {
+        let id = r.devices[d].ifaces[i.index()]
+        if id != 0 { r.unregister(id) }
+    }
+    r.unregister(r.devices[d].id)
+    r.devices[d].state = State.Dead
+    r.devices[d].live = false
+}
+
+/// Let go of a device, the way `ei_device_close` does.
+priv fn Receiver.close_device(mut r: Receiver, d: u64, mut tx: std.bytes.Bytes) {
+    let state = r.devices[d].state
+    if !(state is .Paused | .Resumed | .Emulating) { return }
+    r.devices[d].state = State.RemovedFromClient
+    for i in [Iface.Pointer, Iface.Keyboard, Iface.Touchscreen, Iface.Scroll, Iface.Button] {
+        let id = r.devices[d].ifaces[i.index()]
+        if id != 0 { request(mut tx, id, 0) }
+    }
+    request(mut tx, r.devices[d].id, 0)
+}
+
+/// The seat's live devices, oldest first: libeis numbers its objects in order.
+priv fn Receiver.next_device(r: Receiver, s: u64, after: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for d in 0..r.devices.len() {
+        let id = r.devices[d].id
+        let older = best is .Some(b) && id < r.devices[b].id
+        if r.devices[d].live && r.devices[d].seat == s && id > after && (best.is_none() || older) { best = .Some(d) }
+    }
+    best
+}
+
+priv fn Receiver.remove_seat(mut r: Receiver, s: u64, mut tx: std.bytes.Bytes) {
+    if !r.seats[s].live { return }
+    loop (after: u64 = 0) {
+        let .Some(d) = r.next_device(s, after) else { break }
+        let id = r.devices[d].id
+        r.close_device(d, mut tx)
+        r.removed_by_server(d)
+        // A device still new stays, as in libei; step past it.
+        continue(id)
+    }
+    r.seats[s].live = false
+    r.unregister(r.seats[s].id)
+}
+
+/// Disconnect, as libei does when the context goes: let go of every device, then say goodbye.
+pub fn Receiver.close(mut r: Receiver, mut tx: std.bytes.Bytes) {
+    if r.dead { return }
+    for s in 0..r.seats.len() { r.remove_seat(s, mut tx) }
+    if r.connected { request(mut tx, r.connection, 1) }
+    r.dead = true
+}
+
+/// The regions of device `d`, in the order the server sent them.
+pub fn Receiver.regions(r: Receiver, d: u64) -> [Region] { r.devices[d].regions.view_of() }

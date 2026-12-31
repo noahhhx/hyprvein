@@ -1,0 +1,300 @@
+namespace hyprvein.ei
+
+priv const CONN: u64 = 0xff00_0000_0000_0001
+priv const SEAT: u64 = 0xff00_0000_0000_0002
+priv const PTR_DEV: u64 = 0xff00_0000_0000_0010
+priv const PTR: u64 = 0xff00_0000_0000_0011
+priv const BTN: u64 = 0xff00_0000_0000_0012
+priv const SCR: u64 = 0xff00_0000_0000_0013
+priv const KBD_DEV: u64 = 0xff00_0000_0000_0020
+priv const KBD: u64 = 0xff00_0000_0000_0021
+
+/// An argument of a message an EIS server sends.
+priv enum Arg {
+    U(u32)
+    L(u64)
+    F(f64)
+    S(str)
+}
+
+/// Append a server message.
+priv fn m(mut b: std.bytes.Bytes, id: u64, opcode: u32, args: [Arg]) {
+    let at = b.len()
+    b.push_u64_le(id)
+    b.push_u32_le(0)
+    b.push_u32_le(opcode)
+    for a in args {
+        match a {
+            .U(v) => b.push_u32_le(v),
+            .L(v) => b.push_u64_le(v),
+            .F(v) => b.push_u32_le(std.f32.to_bits(v.to_f32())),
+            .S(v) => hyprvein.words.string(mut b, std.bytes.of_str(v)),
+        }
+    }
+    b.put_u32_le(at + 8, (b.len() - at).to_u32())
+}
+
+/// A request we sent, as its id, opcode and argument words.
+@derive(Eq)
+priv struct Sent { id: u64, opcode: u32, words: Vec<u32> }
+
+priv fn sent(tx: std.bytes.Bytes) -> Vec<Sent> {
+    let out: Vec<Sent> = []
+    let at: u64 = 0
+    let b = tx.view_of()
+    while at < b.len() {
+        let len = std.bytes.load_u32_le(b, at + 8).to_u64()
+        let words: Vec<u32> = []
+        for i in 0..(len - HEADER) / 4 { words.push(std.bytes.load_u32_le(b, at + HEADER + i * 4)) }
+        out.push(Sent { id: std.bytes.load_u64_le(b, at), opcode: std.bytes.load_u32_le(b, at + 12), words })
+        at += len
+    }
+    out
+}
+
+/// The text of a string argument starting at word `at`.
+priv fn string_at(w: Vec<u32>, at: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..(w[at].to_u64() + 3) / 4 { b.push_u32_le(w[at + 1 + i]) }
+    b.truncate(w[at].to_u64() - 1)
+    b.to_str() ?? ""
+}
+
+priv struct Rig {
+    r: Receiver = Receiver.new()
+    q: hyprvein.native.Queue = hyprvein.native.Queue.new()
+    tx: std.bytes.Bytes = std.bytes.Bytes.new()
+}
+
+/// Feed all of `s`, as one read at `now`: `Dead`, else the barrier it asked for, else `More`.
+priv fn Rig.feed(mut g: Rig, s: std.bytes.Bytes, now: u64) -> Step {
+    let at: u64 = 0
+    let b = s.view_of()
+    loop (seen: Step = Step.More) {
+        let step = g.r.dispatch(b, mut at, b.len(), now, mut g.q, mut g.tx)
+        if step == Step.Dead { break step }
+        if step == Step.More { break seen }
+        continue(step)
+    }
+}
+
+priv fn Rig.events(mut g: Rig) -> Vec<hyprvein.native.Event> {
+    let out: Vec<hyprvein.native.Event> = []
+    let ev = hyprvein.native.Event {}
+    while g.q.pop(mut ev) { out.push(ev) }
+    out
+}
+
+priv fn handshake() -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    m(mut s, 0, 0, [.U(1)])
+    m(mut s, 0, 2, [.U(1), .L(CONN), .U(1)])
+    m(mut s, CONN, 1, [.L(SEAT), .U(1)])
+    m(mut s, SEAT, 1, [.S("default")])
+    m(mut s, SEAT, 2, [.L(2), .S("ei_pointer")])
+    m(mut s, SEAT, 2, [.L(16), .S("ei_button")])
+    m(mut s, SEAT, 2, [.L(32), .S("ei_scroll")])
+    m(mut s, SEAT, 2, [.L(64), .S("ei_keyboard")])
+    m(mut s, SEAT, 2, [.L(128), .S("ei_pointer_absolute")])
+    m(mut s, SEAT, 3, [])
+    s
+}
+
+/// A pointer device covering two monitors, ready and emulating as activation `seq`.
+priv fn pointer(seq: u32) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    m(mut s, SEAT, 4, [.L(PTR_DEV), .U(1)])
+    m(mut s, PTR_DEV, 1, [.S("hyprland pointer")])
+    m(mut s, PTR_DEV, 2, [.U(1)])
+    m(mut s, PTR_DEV, 4, [.U(0), .U(0), .U(1920), .U(1080), .F(1.0)])
+    m(mut s, PTR_DEV, 4, [.U(1920), .U(0), .U(1280), .U(1024), .F(1.0)])
+    m(mut s, PTR_DEV, 5, [.L(PTR), .S("ei_pointer"), .U(1)])
+    m(mut s, PTR_DEV, 5, [.L(BTN), .S("ei_button"), .U(1)])
+    m(mut s, PTR_DEV, 5, [.L(SCR), .S("ei_scroll"), .U(1)])
+    m(mut s, PTR_DEV, 6, [])
+    m(mut s, PTR_DEV, 7, [.U(5)])
+    m(mut s, PTR_DEV, 9, [.U(6), .U(seq)])
+    s
+}
+
+priv fn keyboard() -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    m(mut s, SEAT, 4, [.L(KBD_DEV), .U(1)])
+    m(mut s, KBD_DEV, 2, [.U(1)])
+    m(mut s, KBD_DEV, 5, [.L(KBD), .S("ei_keyboard"), .U(1)])
+    m(mut s, KBD_DEV, 6, [])
+    s
+}
+
+priv fn hello() -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    m(mut s, 0, 0, [.U(1)])
+    s
+}
+
+/// A receiver that shook hands and has an emulating pointer device; its output is cleared.
+priv fn crossing(seq: u32) -> Rig {
+    let g = Rig {}
+    let s = handshake()
+    let _ = g.feed(s, 1)
+    let p = pointer(seq)
+    let _ = g.feed(p, 2)
+    let _ = g.events()
+    g.tx.clear()
+    g
+}
+
+test "the handshake answers as libei does, offering only the interfaces hyprvein uses" {
+    let g = Rig {}
+    assert g.feed(hello(), 1) == Step.More
+    let tx = sent(g.tx)
+    assert tx[0] == Sent { id: 0, opcode: 0, words: [1] }
+    assert tx[1] == Sent { id: 0, opcode: 2, words: [1] }
+    assert tx[2].opcode == 3 && string_at(tx[2].words, 0) == "hyprvein"
+    let offered: Vec<str> = []
+    for i in 3..tx.len() - 1 {
+        assert tx[i].opcode == 4
+        offered.push("${string_at(tx[i].words, 0)} ${tx[i].words[tx[i].words.len() - 1]}")
+    }
+    assert offered == ["ei_connection 1", "ei_callback 1", "ei_pingpong 1", "ei_seat 2", "ei_device 3", "ei_pointer 1", "ei_scroll 1", "ei_button 1", "ei_keyboard 1"]
+    assert tx[tx.len() - 1] == Sent { id: 0, opcode: 1, words: [] }
+}
+
+test "a ping is answered, and a seat is bound to what hyprvein captures" {
+    let g = Rig {}
+    let s = handshake()
+    m(mut s, CONN, 3, [.L(0xff00_0000_0000_0099), .U(1)])
+    assert g.feed(s, 1) == Step.More
+    let tx = sent(g.tx)
+    // Pointer, button, scroll and keyboard; not the absolute pointer the seat also has.
+    assert tx[tx.len() - 2] == Sent { id: SEAT, opcode: 1, words: [2 | 16 | 32 | 64, 0] }
+    assert tx[tx.len() - 1] == Sent { id: 0xff00_0000_0000_0099, opcode: 0, words: [0, 0] }
+}
+
+test "a pointer device asks for the barrier, and its frames hand over input stamped with the frame's time" {
+    let g = Rig {}
+    let _ = g.feed(handshake(), 1)
+    assert g.feed(pointer(7), 2) == Step.Place(0)
+    assert g.r.regions(0) == [Region { x: 0, y: 0, w: 1920, h: 1080 }, Region { x: 1920, y: 0, w: 1280, h: 1024 }]
+    // Dispatch carries on after the barrier.
+    let s = std.bytes.Bytes.new()
+    m(mut s, PTR, 1, [.F(1.5), .F(-2.0)])
+    assert g.feed(s, 3) == Step.More
+    let entered = g.events()
+    assert entered.len() == 1 && entered[0].kind == hyprvein.native.ENTER && entered[0].code == 7
+    let f = std.bytes.Bytes.new()
+    m(mut f, PTR_DEV, 11, [.U(8), .L(12_345)])
+    m(mut f, PTR_DEV, 11, [.U(9), .L(12_400)])
+    m(mut f, BTN, 1, [.U(272), .U(1)])
+    assert g.feed(f, 20_000) == Step.More
+    let moved = g.events()
+    // The empty second frame gives nothing, and the button waits for a frame of its own.
+    assert moved == [hyprvein.native.Event { kind: hyprvein.native.MOTION, x: 1.5, y: -2.0, sent_us: 12_345, recv_us: 20_000 }]
+    // Unframed input is handed over with the time it was flushed when the device stops.
+    let stop = std.bytes.Bytes.new()
+    m(mut stop, PTR_DEV, 10, [.U(10)])
+    assert g.feed(stop, 30_000) == Step.More
+    assert g.events() == [hyprvein.native.Event { kind: hyprvein.native.BUTTON, code: 272, x: 1.0, sent_us: 30_000, recv_us: 30_000 }]
+}
+
+test "a wheel step is told from a touchpad by its discrete event, and a stop drops the delta" {
+    let g = crossing(1)
+    let s = std.bytes.Bytes.new()
+    m(mut s, SCR, 1, [.F(0.0), .F(15.0)])
+    m(mut s, SCR, 2, [.U(0), .U(15)])
+    m(mut s, PTR_DEV, 11, [.U(1), .L(100)])
+    m(mut s, SCR, 1, [.F(-2.0), .F(3.0)])
+    m(mut s, PTR_DEV, 11, [.U(2), .L(200)])
+    m(mut s, SCR, 3, [.U(0), .U(1), .U(0)])
+    m(mut s, PTR_DEV, 11, [.U(3), .L(300)])
+    m(mut s, SCR, 3, [.U(1), .U(0), .U(1)])
+    m(mut s, PTR_DEV, 11, [.U(4), .L(400)])
+    assert g.feed(s, 500) == Step.More
+    let ev = g.events()
+    assert ev.len() == 3
+    assert ev[0] == hyprvein.native.Event { kind: hyprvein.native.SCROLL, code: 1, y: 15.0, sent_us: 100, recv_us: 500 }
+    assert ev[1] == hyprvein.native.Event { kind: hyprvein.native.SCROLL, code: 0, x: -2.0, y: 3.0, sent_us: 200, recv_us: 500 }
+    assert ev[2] == hyprvein.native.Event { kind: hyprvein.native.SCROLL_STOP, y: 1.0, sent_us: 300, recv_us: 500 }
+}
+
+test "a keyboard replaced mid-capture loses the keys, and one added between captures doesn't" {
+    let g = crossing(2)
+    assert g.feed(keyboard(), 10) == Step.More
+    let ev = g.events()
+    assert ev.len() == 1 && ev[0].kind == hyprvein.native.KEYS_LOST
+    let s = std.bytes.Bytes.new()
+    m(mut s, PTR_DEV, 10, [.U(20)])
+    m(mut s, KBD_DEV, 0, [.U(21)])
+    let _ = g.feed(s, 11)
+    assert g.feed(keyboard(), 12) == Step.More
+    assert g.events().is_empty()
+}
+
+test "a message split across reads waits for the rest" {
+    let g = crossing(3)
+    let s = std.bytes.Bytes.new()
+    m(mut s, BTN, 1, [.U(273), .U(1)])
+    m(mut s, PTR_DEV, 11, [.U(1), .L(77)])
+    let b = s.view_of()
+    let at: u64 = 0
+    assert g.r.dispatch(b, mut at, 30, 1, mut g.q, mut g.tx) == Step.More
+    assert at == 24 && g.q.is_empty()
+    assert g.r.dispatch(b, mut at, b.len(), 2, mut g.q, mut g.tx) == Step.More
+    assert at == b.len()
+    let ev = g.events()
+    assert ev.len() == 1 && ev[0].code == 273 && ev[0].sent_us == 77
+}
+
+test "malformed messages end the connection, and messages to unknown objects are skipped" {
+    let skip = crossing(4)
+    let s = std.bytes.Bytes.new()
+    m(mut s, 0xff00_0000_0000_0777, 1, [.U(1)])
+    assert skip.feed(s, 1) == Step.More && !skip.r.dead
+    let short = crossing(4)
+    let t = std.bytes.Bytes.new()
+    m(mut t, PTR, 1, [])
+    t.put_u32_le(8, 8)
+    assert short.feed(t, 1) == Step.Dead
+    assert short.r.why == "invalid message length 8"
+    let cut = crossing(4)
+    let u = std.bytes.Bytes.new()
+    m(mut u, BTN, 1, [.U(272)])
+    assert cut.feed(u, 1) == Step.Dead && cut.r.why == "Message truncated"
+    let bad = crossing(4)
+    let v = std.bytes.Bytes.new()
+    m(mut v, PTR, 9, [])
+    assert bad.feed(v, 1) == Step.Dead && bad.r.why.contains("exceeds interface ei_pointer")
+}
+
+test "input from a device that isn't emulating ends the connection, as in libei" {
+    let g = crossing(5)
+    let s = std.bytes.Bytes.new()
+    m(mut s, PTR_DEV, 10, [.U(1)])
+    m(mut s, PTR, 1, [.F(1.0), .F(1.0)])
+    assert g.feed(s, 1) == Step.Dead
+    assert g.r.why == "Invalid device state 2 for a pointer rel event"
+}
+
+test "the server saying goodbye ends the connection cleanly" {
+    let g = crossing(6)
+    let s = std.bytes.Bytes.new()
+    m(mut s, CONN, 0, [.U(1), .U(0), .S("bye")])
+    assert g.feed(s, 1) == Step.Dead && g.r.clean && g.r.why == "Disconnected by EIS"
+}
+
+test "closing lets go of each device's interfaces, then the device, then disconnects" {
+    let g = crossing(7)
+    let _ = g.feed(keyboard(), 1)
+    g.tx.clear()
+    g.r.close(mut g.tx)
+    let ids: Vec<u64> = []
+    for req in sent(g.tx) {
+        assert req.opcode == if req.id == CONN { 1u32 } else { 0u32 }
+        ids.push(req.id)
+    }
+    assert ids == [PTR, SCR, BTN, PTR_DEV, KBD, KBD_DEV, CONN]
+    // Closing twice sends nothing more.
+    g.tx.clear()
+    g.r.close(mut g.tx)
+    assert g.tx.is_empty()
+}
