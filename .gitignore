@@ -11,3 +11,12 @@ target/
 
 .env
 .env.*
+
+# Devenv
+.devenv*
+devenv.local.nix
+devenv.local.yaml
+.direnv/
+
+# Linked from pinned sources by devenv
+/.agents/skills/blood

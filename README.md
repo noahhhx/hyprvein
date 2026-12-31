@@ -16,6 +16,11 @@ screen and it appears on the computer next to it, like a multi-monitor setup.
 
 [Blood](https://github.com/anomalyco/blood), which is pre-alpha, so expect breaking changes.
 
+## Development
+
+`devenv shell` provides the pinned Blood compiler. Optionally run `direnv allow`
+to load it automatically when you enter the directory.
+
 ## Similar projects
 
 [lan-mouse](https://github.com/feschber/lan-mouse) is an established tool that
