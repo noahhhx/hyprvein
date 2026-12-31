@@ -302,3 +302,87 @@ test "a session opens against a compositor, captures through EI, injects, and cl
         let _ = Wire.close(ei[1])
     }
 }
+
+test "a full socket keeps the requests, and they go out whole and in order as it drains" {
+    provide { std.sys.Host, Wire, Os } {
+        let pair: [i32; 2] = [0; 2]
+        let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut pair)?
+        let junk = std.bytes.Bytes.zeroed(4096)
+        let filled: u64 = 0
+        while true {
+            let n = Wire.send(pair[0], junk, 0x40 | 0x4000) ?? 0
+            if n <= 0 { break }
+            filled += n.to_u64()
+        }
+        let s = Session.new(1)
+        s.wl = pair[0]
+        s.pointer = 5
+        for i in 0..2000 { s.move_by(i.to_i32(), 0) }
+        let queued = s.tx.len()
+        // It takes what fits, if anything, and keeps the rest.
+        assert s.flush() == -1 && !s.tx.is_empty()
+        let got = std.bytes.Bytes.new()
+        let chunk = std.bytes.Bytes.zeroed(5000)
+        let flushed: i32 = -1
+        while got.len() < filled + queued {
+            let n = Wire.recv(pair[1], mut chunk, 0x40) ?? 0
+            if n > 0 { got.push_bytes(chunk.view_of()[0..n.to_u64()]) }
+            if flushed != 0 { flushed = s.flush() }
+            if n <= 0 && flushed == 0 && got.len() < filled + queued { break }
+        }
+        assert flushed == 0 && s.tx.is_empty() && got.len() == filled + queued
+        // Every motion arrived once, in order, with its frame after it.
+        let b = got.view_of()
+        let ok = true
+        for i in 0..2000 {
+            let at = filled + i * 28
+            ok = ok && std.bytes.load_u32_le(b, at) == 5 && std.bytes.load_u32_le(b, at + 12) == i.to_u32() && std.bytes.load_u32_le(b, at + 24) == (8 << 16 | 4)
+        }
+        assert ok
+        let _ = Wire.close(pair[0])
+        let _ = Wire.close(pair[1])
+    }
+}
+
+test "events cut across reads wait for their rest, on both sockets" {
+    provide { std.sys.Host, Wire, Os } {
+        let wl: [i32; 2] = [0; 2]
+        let ei: [i32; 2] = [0; 2]
+        let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut wl)?
+        let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut ei)?
+        let s = Session.new(1)
+        s.wl = wl[0]
+        s.ei = ei[0]
+        s.page = Sys.mmap(0, PAGE_LEN, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
+        s.kinds.push(.Capture)
+        s.gone.push(false)
+        let capture: u32 = 2
+        let ev = std.bytes.Bytes.new()
+        hyprvein.wayland.request(mut ev, capture, hyprvein.wayland.CAPTURE_ACTIVATED, [4, 10, 20, 0])
+        hyprvein.wayland.request(mut ev, capture, hyprvein.wayland.CAPTURE_DEACTIVATED, [4])
+        let _ = Wire.send(wl[1], ev.view_of()[0..10], 0)?
+        assert s.wait(20, false) == 0
+        let _ = Wire.send(wl[1], ev.view_of()[10..30], 0)?
+        assert s.wait(20, false) == HAS_INPUT
+        let out = Event {}
+        assert s.next(mut out) && out.kind == ORIGIN && out.code == 4 && out.x == 10.0 && out.y == 20.0
+        let _ = Wire.send(wl[1], ev.view_of()[30..], 0)?
+        assert s.wait(20, false) == HAS_INPUT
+        assert s.next(mut out) && out.kind == LEAVE && !s.next(mut out)
+
+        // EI's greeting in two pieces is answered once whole.
+        let hello = std.bytes.Bytes.new()
+        eis(mut hello, 0, 0, [1])
+        let _ = Wire.send(ei[1], hello.view_of()[0..7], 0)?
+        assert s.wait(20, false) == 0
+        let back = std.bytes.Bytes.zeroed(1024)
+        assert (Wire.recv(ei[1], mut back, 0x40) ?? 0) <= 0
+        let _ = Wire.send(ei[1], hello.view_of()[7..], 0)?
+        assert s.wait(20, false) == 0
+        let n = Wire.recv(ei[1], mut back, 0x40) ?? 0
+        assert n > 16 && std.bytes.load_u64_le(back, 0) == 0 && std.bytes.load_u32_le(back, 12) == 0
+        s.close()
+        let _ = Wire.close(wl[1])
+        let _ = Wire.close(ei[1])
+    }
+}
