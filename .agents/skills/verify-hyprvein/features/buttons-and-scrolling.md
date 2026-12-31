@@ -2,7 +2,7 @@
 
 While the cursor is on the other computer, clicks, drags and scrolling act there.
 
-Status: hyprvein not built. Click and scroll proven with lan-mouse; drags not driven.
+Status: verified with hyprvein, including drags and connection loss. Touchpad scrolling not driven.
 
 ## Sub-features
 
@@ -28,4 +28,4 @@ Preconditions: start `wev` with `vm/lab start b wev stdbuf -oL wev`, then cross 
 
 - `wev` only logs input while the cursor is over its window, which leaves a 20 px gap at the screen edges.
 - Without `stdbuf -oL`, `wev` output arrives late or never.
-- What happens to held buttons on connection loss is an open design question. The recipe assumes they are released; update it if the decision differs.
+- A button pressed on `a` before crossing is never sent to `b`. `a`'s app gets the release when the mouse returns.

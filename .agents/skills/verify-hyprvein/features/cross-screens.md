@@ -3,7 +3,7 @@
 Pushing the cursor off the edge of one computer's screen makes it appear on the
 other, and pushing it back returns it.
 
-Status: hyprvein not built. Recipe proven with lan-mouse.
+Status: verified with hyprvein, including 1280x800 to 1920x1080.
 
 ## Sub-features
 
@@ -30,4 +30,4 @@ Preconditions: the baseline in the [index](./README.md), with the VMs paired.
 ## Gotchas
 
 - `a`'s cursor rests at x=1279 both when it is captured and when it is merely stuck at the edge. Only movement on `b` proves a crossing.
-- Where the cursor should enter `b` when the screens differ in height is an open design question. Record the position; don't call it right or wrong.
+- The cursor enters `b` at the same relative height: y=400 of 800 becomes y=540 of 1080.

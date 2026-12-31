@@ -8,8 +8,9 @@
   the devenv shell: it links the skill to `.agents/skills/blood`.
 - Run Blood through devenv: `devenv shell -- blood ...`. Never use `blood update`
   or the install script. To change the version, edit `nix/blood.nix`.
-- Once the repo has a Blood package, run `blood check`, `blood lint` and
-  `blood test` before calling work done. There is no package yet.
+- Run `blood check`, `blood lint` and `blood test` before calling work done. Build
+  with `blood build -o target/hyprvein`.
+- Read `docs/design.md` before changing `csrc/` or the capture code.
 - Search with `blood pkg search` and `blood map --sig` before writing a helper.
 
 ## Testing in VMs

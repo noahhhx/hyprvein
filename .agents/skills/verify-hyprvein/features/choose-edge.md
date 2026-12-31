@@ -3,7 +3,7 @@
 The user picks which screen edge leads to which computer. Other edges behave
 normally.
 
-Status: hyprvein not built, and its config format is undecided. Only the right edge has been driven, with lan-mouse.
+Status: `share EDGE PEER_IP` works for right on `a` with left on `b`. Top and bottom not driven. No config file yet.
 
 ## Sub-features
 

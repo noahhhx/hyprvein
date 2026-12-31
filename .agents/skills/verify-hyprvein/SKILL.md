@@ -9,10 +9,9 @@ description: Drive hyprvein for real in two local Hyprland VMs on a private LAN,
 (192.168.77.1) and `b` is the right one (192.168.77.2). Each has one 1280x800
 screen and its own mouse. Run all commands from the repo root.
 
-**hyprvein has no binary yet.** Until it does, the only thing to drive is
-lan-mouse, an established equivalent, which proves the lab works. Never report a
-lan-mouse pass as a hyprvein pass. When hyprvein can run, add its start commands
-under Drive and update the status lines in [features/](features/README.md).
+hyprvein shares the mouse, without encryption or pairing. For those two features
+drive lan-mouse, an established equivalent. Never report a lan-mouse pass as a
+hyprvein pass.
 
 ## Launch
 
@@ -62,6 +61,19 @@ and that each VM reaches the other. If it fails, read `console.log` and
   `vm/lab ssh b sudo cat /tmp/lan.pcap > lan.pcap`.
 - Drop the LAN with `vm/lab ssh b sudo ip link set eth1 down`. Control commands
   use a different interface and keep working. Restore it with `up`.
+
+### Run hyprvein
+
+```sh
+devenv shell -- blood build -o target/hyprvein
+for v in a b; do vm/lab copy $v target/hyprvein bin/hyprvein; done
+vm/lab start b hv stdbuf -oL bin/hyprvein share left 192.168.77.1
+vm/lab start a hv stdbuf -oL bin/hyprvein share right 192.168.77.2
+```
+
+Both log `connected` within about a second. Crossings log `crossed out`,
+`crossed in`, `handed back` and `came back`. Add `stats` on `a` for round trips.
+For packet loss: `vm/lab ssh a sudo tc qdisc add dev eth1 root netem loss 30%`.
 
 ### Prove the lab itself
 

@@ -33,7 +33,7 @@ Each file has an H1, one paragraph, a status line, then `Sub-features`,
 
 | Feature | hyprvein | Recipe proven with lan-mouse |
 |---|---|---|
-| [Cross between screens](./cross-screens.md) | not built | yes |
-| [Buttons and scrolling](./buttons-and-scrolling.md) | not built | click and scroll; not drags |
+| [Cross between screens](./cross-screens.md) | verified | yes |
+| [Buttons and scrolling](./buttons-and-scrolling.md) | verified, wheel only | click and scroll; not drags |
 | [Pairing and encryption](./pairing.md) | not built | refusal only; not encryption |
-| [Choose the edge](./choose-edge.md) | not built | right edge only |
+| [Choose the edge](./choose-edge.md) | left and right verified | right edge only |
