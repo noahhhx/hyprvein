@@ -10,6 +10,33 @@ computer, shortcuts included.
 > Blood's standard library, which is pre-alpha and **has not been audited**. Don't rely on it on a
 > network you don't trust.
 
+## Install
+
+hyprvein was tested with Hyprland 0.57.2. It builds for x86_64 only.
+
+**Ubuntu 26.04 or newer.** Install the latest release. The same commands update it.
+
+```sh
+curl -fLO https://github.com/noahhhx/hyprvein/releases/latest/download/hyprvein_amd64.deb
+sudo apt install ./hyprvein_amd64.deb
+```
+
+**NixOS.** Add the flake as an input, and follow your nixpkgs:
+
+```nix
+inputs.hyprvein = {
+  url = "github:noahhhx/hyprvein";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+```
+
+Then add `inputs.hyprvein.packages.x86_64-linux.default` to `environment.systemPackages`.
+
+**Nix on another system.** `nix profile install github:noahhhx/hyprvein`
+
+Both computers need UDP port 4343 open: `sudo ufw allow 4343/udp` on Ubuntu, or
+`networking.firewall.allowedUDPPorts = [ 4343 ];` on NixOS. Then pair them, as shown below.
+
 ## Goals
 
 - Move one mouse and keyboard between two Linux computers running Hyprland
@@ -51,6 +78,18 @@ Press **Ctrl+Super+Escape**, with either left or right Ctrl and Super, to bring
 the cursor back to the computer whose mouse and keyboard you are using.
 
 See [docs/design.md](docs/design.md) for how it works.
+
+## Releasing
+
+Change `version` in `package.blood`, commit, then tag and push:
+
+```sh
+git tag v0.1.1
+git push origin main v0.1.1
+```
+
+CI builds and tests the flake and the .deb, then publishes a release. It fails if the tag
+is not `v` plus the version.
 
 ## Similar projects
 
