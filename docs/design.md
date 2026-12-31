@@ -1,6 +1,6 @@
 # Design
 
-The goal is the lowest possible latency. Mouse and keyboard first, encryption later.
+The goal is the lowest possible latency.
 
 ## Decisions
 
@@ -9,11 +9,11 @@ The goal is the lowest possible latency. Mouse and keyboard first, encryption la
 - **Layout:** the virtual keyboard uses the layout from the receiving computer's Hyprland config, read once at start. A layout changed later needs a restart.
 - **Hotkey:** Ctrl+Super+Escape, left or right. The sender spots it among the captured keys, so it needs no Hyprland config and can tell the peer at once. The Escape isn't sent.
 - **Binding:** a thin C shim (`csrc/shim.c`) over libwayland-client, libei and one UDP socket. Policy stays in Blood.
-- **Encryption:** none yet. The socket only takes packets from the configured address, which can be forged. Only use it on a trusted network.
+- **Encryption:** all in Blood, with the primitives in `std.crypto`. They are unaudited, a risk taken knowingly. See [Security](#security).
 
 ## Protocol
 
-UDP port 4343 on both sides, one datagram per batch of input. `src/wire.blood` has the layout.
+UDP port 4343 on both sides, one datagram per batch of input. `src/wire.blood` has the layout, which is what gets encrypted.
 
 - **Motion** is sent as the total since the crossing began, so the next packet makes up for a lost one.
 - **Buttons, keys and scrolling** repeat in every packet until acked, each with the position it happened at. Keys are evdev codes, like buttons.
@@ -25,6 +25,24 @@ UDP port 4343 on both sides, one datagram per batch of input. `src/wire.blood` h
 - **Position:** the cursor enters at the same relative height (or width), so screens can differ in size.
 - **Lost peer:** after 0.5 s of silence the mouse returns and held buttons and keys are released. After 3 s the edge stops capturing until the peer is back.
 - **Held across the edge:** a button or key pressed before crossing isn't sent. Its release reaches the local app when the mouse returns. Until then the app may keep repeating a held key.
+
+## Security
+
+Someone on the network can read, forge, replay and drop packets. They must not be able to read input or cause any.
+
+- **Keys:** each computer has one X25519 key, in `$XDG_STATE_HOME/hyprvein/key` (default `~/.local/state`). `peers` beside it holds the paired addresses and their public keys. hyprvein refuses the files if others could have read the key or changed either.
+- **Pairing** (`src/pairing.blood`): both computers show a six-digit code made from both public keys and two random numbers. Each first sends a hash committing it to its own values, and reveals them only once it has the other's hash. So a computer in the middle can't search for a matching code, and gets one guess in a million per try. A changed hash ends the attempt.
+- **Handshake** (`src/noise.blood`): `Noise_KK_25519_ChaChaPoly_SHA256`, tested against published vectors. The computer with the lower public key starts it, and starts again after 1.5 s of silence.
+- **Session** (`src/channel.blood`): the answering computer keeps its old keys until a packet arrives under the new ones, because a handshake's first message can be a replay. That message also carries the time, and must be newer than the last one accepted. Otherwise repeating an old one could keep the computers from connecting.
+- **Replay:** a packet is dropped unless its counter is higher than any before it. Packets already repeat what may be lost, so a late one is never needed.
+- **Forward secrecy:** keys last until a restart or 1.5 s of silence. Stealing the key file later doesn't reveal recorded traffic from finished sessions.
+
+Known limits:
+
+- Packet sizes and timing are visible, which shows when you type and roughly how much, but not what.
+- If the clock of the computer that starts handshakes is set back and hyprvein restarts there, the other refuses it until that time passes or hyprvein restarts there too.
+- A flood of forged packets can slow or block the connection.
+- Keys aren't wiped from memory.
 
 ## Hyprland behaviour to know about (0.57.2)
 
@@ -53,6 +71,8 @@ Between the two lab VMs, one-pixel steps, 3000 samples each. "Input to ack" runs
 | Plain `ping`, for scale | 0.33 ms (mean) | |
 
 `spin` had worse outliers here. It keeps a core busy on each VM, so test it on real hardware before relying on it.
+
+Encryption makes no difference that shows. Alternating the builds before and after it on the same VMs, 6000 samples each, the medians per 1000 were 0.47-0.53 ms without and 0.50-0.54 ms with. These runs moved in 10-pixel steps, so don't compare them with the table above.
 
 On one VM, `hyprvein bench 3000` before networking was added, two runs each:
 

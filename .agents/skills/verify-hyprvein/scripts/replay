@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Run as root on VM a: send a captured pcap's a-to-b packets again, or `fuzz` them.
+
+    replay PCAP         resend every packet unchanged
+    replay PCAP fuzz    flip bits, cut packets short, forge counters, send junk
+"""
+
+import random
+import socket
+import struct
+import sys
+import time
+
+A, B, PORT = "192.168.77.1", "192.168.77.2", 4343
+
+
+def payloads(path):
+    data = open(path, "rb").read()
+    at = 24
+    while at < len(data):
+        size = struct.unpack("<I", data[at + 8 : at + 12])[0]
+        ip = data[at + 16 + 14 : at + 16 + size]
+        at += 16 + size
+        if socket.inet_ntoa(ip[12:16]) == A:
+            yield ip[(ip[0] & 15) * 4 + 8 :]
+
+
+def mangled(packets):
+    rng = random.Random(1)
+    for packet in packets[-400:]:
+        bad = bytearray(packet)
+        bad[rng.randrange(len(bad))] ^= 1 << rng.randrange(8)
+        yield bytes(bad)
+    for packet in (packets[0], packets[-1]):
+        yield from (packet[:n] for n in range(len(packet)))
+    for kind in range(256):
+        yield from (bytes([kind]) + rng.randbytes(n) for n in (0, 1, 24, 25, 48, 49, 56, 57, 98, 1097, 1400))
+    for packet in packets[-5:]:
+        for counter in (0, 2**32, 2**63, 2**64 - 2, 2**64 - 1):
+            yield packet[:1] + struct.pack("<Q", counter) + packet[9:]
+
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_RAW)
+packets = list(payloads(sys.argv[1]))
+sent = 0
+for body in mangled(packets) if "fuzz" in sys.argv[2:] else packets:
+    udp = struct.pack(">HHHH", PORT, PORT, 8 + len(body), 0) + body
+    header = struct.pack(
+        ">BBHHHBBH4s4s", 0x45, 0, 20 + len(udp), 0, 0, 64, 17, 0, socket.inet_aton(A), socket.inet_aton(B)
+    )
+    sock.sendto(header + udp, (B, 0))
+    sent += 1
+    time.sleep(0.0005)
+print(f"sent {sent}")

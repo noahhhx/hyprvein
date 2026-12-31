@@ -6,7 +6,9 @@ multi-monitor setup. While it is there, everything you type goes to that
 computer, shortcuts included.
 
 > [!WARNING]
-> hyprvein is an early prototype with **no encryption yet**. Only use it on a network you trust.
+> hyprvein is an early prototype. It encrypts everything it sends, but the cryptography comes from
+> Blood's standard library, which is pre-alpha and **has not been audited**. Don't rely on it on a
+> network you don't trust.
 
 ## Goals
 
@@ -27,14 +29,23 @@ to load it automatically when you enter the directory.
 second computer. `vm/lab move a 200 0` moves the first one's mouse. See
 `vm/lab --help`; it needs Nix and KVM.
 
-Build with `blood build -o target/hyprvein`, then run it on both computers:
+Build with `blood build -o target/hyprvein`, then pair the two computers once. Run this on
+both, at the same time:
+
+```sh
+hyprvein pair 192.168.1.20    # on the left computer
+hyprvein pair 192.168.1.10    # on the right computer
+```
+
+Each shows a six-digit code. Type the code from the other screen. If the codes differ, someone may
+be interfering, so don't pair. Then share:
 
 ```sh
 hyprvein share right 192.168.1.20   # on the left computer
 hyprvein share left 192.168.1.10    # on the right computer
 ```
 
-Both need UDP port 4343 open.
+Both need UDP port 4343 open. Pairing goes by address: if a computer's address changes, pair again.
 
 Press **Ctrl+Super+Escape**, with either left or right Ctrl and Super, to bring
 the cursor back to the computer whose mouse and keyboard you are using.

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Pair the two lab VMs, which must have bin/hyprvein. Each is given the code the other shows.
+set -euo pipefail
+cd "$(dirname "$0")/../../../.."
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/pair-run" <<'IN'
+#!/bin/sh
+rm -f /tmp/answer && mkfifo -m 600 /tmp/answer
+exec "$HOME/bin/hyprvein" pair "$1" <> /tmp/answer
+IN
+cat > "$tmp/pair-answer" <<'IN'
+#!/bin/sh
+echo "$1" > /tmp/answer
+IN
+chmod +x "$tmp"/pair-*
+
+for v in a b; do
+  vm/lab copy $v "$tmp/pair-run" bin/pair-run
+  vm/lab copy $v "$tmp/pair-answer" bin/pair-answer
+done
+vm/lab start b pair bin/pair-run 192.168.77.1
+vm/lab start a pair bin/pair-run 192.168.77.2
+
+code() { vm/lab logs "$1" pair | sed -n 's/^code on this computer: //p'; }
+for _ in $(seq 20); do
+  a=$(code a) b=$(code b)
+  if [ -n "$a" ] && [ -n "$b" ]; then break; fi
+  sleep 0.5
+done
+if [ -z "$a" ] || [ -z "$b" ]; then echo "pair-vms: no code shown" >&2; exit 1; fi
+echo "a shows: $a"
+echo "b shows: $b"
+vm/lab ssh a bin/pair-answer "$b"
+vm/lab ssh b bin/pair-answer "$a"
+sleep 1
+for v in a b; do vm/lab logs $v pair | grep -o 'paired with .*'; done

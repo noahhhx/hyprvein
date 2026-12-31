@@ -9,9 +9,8 @@ description: Drive hyprvein for real in two local Hyprland VMs on a private LAN,
 (192.168.77.1) and `b` is the right one (192.168.77.2). Each has one 1280x800
 screen and its own mouse. Run all commands from the repo root.
 
-hyprvein shares the mouse and keyboard, without encryption or pairing. For those two features
-drive lan-mouse, an established equivalent. Never report a lan-mouse pass as a
-hyprvein pass.
+To check the lab itself, drive lan-mouse, an established equivalent. Never report a
+lan-mouse pass as a hyprvein pass.
 
 ## Launch
 
@@ -68,6 +67,7 @@ and that each VM reaches the other. If it fails, read `console.log` and
 ```sh
 devenv shell -- blood build -o target/hyprvein
 for v in a b; do vm/lab copy $v target/hyprvein bin/hyprvein; done
+.agents/skills/verify-hyprvein/scripts/pair-vms   # once per boot
 vm/lab start b hv stdbuf -oL bin/hyprvein share left 192.168.77.1
 vm/lab start a hv stdbuf -oL bin/hyprvein share right 192.168.77.2
 ```

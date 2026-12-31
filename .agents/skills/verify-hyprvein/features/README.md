@@ -35,6 +35,6 @@ Each file has an H1, one paragraph, a status line, then `Sub-features`,
 |---|---|---|
 | [Cross between screens](./cross-screens.md) | verified | yes |
 | [Buttons and scrolling](./buttons-and-scrolling.md) | verified, wheel only | click and scroll; not drags |
-| [Pairing and encryption](./pairing.md) | not built | refusal only; not encryption |
+| [Pairing and encryption](./pairing.md) | verified | refusal only; not encryption |
 | [Choose the edge](./choose-edge.md) | left and right verified | right edge only |
 | [Keyboard](./keyboard.md) | verified | no |
