@@ -1,0 +1,23 @@
+namespace hyprvein
+
+/// A port nothing else on the machine is likely to use.
+priv const TEST_PORT: u16 = 43871
+
+test "pairing with the port taken says so and leaves no key behind" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("state")?
+        let taken = std.sys.Net.socket(.V4, .Datagram)?
+        defer std.sys.Net.close_quiet(move taken)
+        std.sys.Net.bind(taken, .V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: TEST_PORT })?
+        let r = try pair("127.0.0.1", d, TEST_PORT)
+        assert r.is_err()
+        let why = match r {
+            .Err(f) => f.why.clone()
+            .Ok(_) => ""
+        }
+        assert why.contains("UDP port")
+        assert !std.sys.Fs.exists(std.path.join(d, "key"))?
+    }
+}

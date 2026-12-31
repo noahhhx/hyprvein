@@ -1,0 +1,4 @@
+namespace hyprvein.native
+
+/// A session that talks to nothing, for tests of code that carries one but never calls the shim with it.
+pub fn dummy() -> Session { Session { raw: 0 } }

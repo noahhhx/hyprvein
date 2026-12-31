@@ -42,35 +42,36 @@ priv fn read_line() -> Option<str> needs { std.sys.Stdio } fails { Failed } {
     }
 }
 
-/// Show `code`, then ask whether the other screen says the same.
-priv fn confirm(peer: str, code: u32) -> bool needs { std.sys.Stdio } fails { Failed } {
-    say("code: ${pairing.show(code)}")?
-    std.sys.Stdio.write_out("Does $peer show the same code? Type y to pair: ") catch { _ => fail Failed { why: "cannot write output" } }
-    let .Some(line) = read_line()? else { return false }
-    let answer = std.text.ascii_lower_str(line.trim())
-    answer == "y" || answer == "yes"
+/// Show `code`, then have the person type the code the other computer shows, which must be the same.
+/// Typing it, not agreeing to it, means a keypress made before the code appeared can never pair.
+priv fn confirm(peer: str, code: u32) needs { std.sys.Stdio } fails { Failed } {
+    say("code on this computer: ${pairing.show(code)}")?
+    std.sys.Stdio.write_out("Type the code $peer shows: ") catch { _ => fail Failed { why: "cannot write output" } }
+    let .Some(line) = read_line()? else { fail Failed { why: "not paired: nothing was saved" } }
+    if !pairing.matches(code, line.trim()) {
+        fail Failed { why: "the codes differ: someone may be interfering. Nothing was saved" }
+    }
 }
 
-/// Pair with the computer at `peer`: run this on both, check the codes match, and answer `y`.
-priv fn pair(peer: str) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
+/// Pair with the computer at `peer`: run this on both, and type each the code the other shows.
+priv fn pair(peer: str, place: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     let ip = std.sys.Ipv4Addr.parse(peer) catch { _ => fail Failed { why: "bad address: $peer (use four numbers, like 192.168.1.20)" } }
-    let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
     keys.ensure_dir(place) catch { keys.Problem { why } => fail Failed { why } }
+    // The socket first: with the port taken, pairing leaves no key behind.
+    let fd = std.sys.Net.socket(.V4, .Datagram) catch { e => fail net(e, "cannot open a socket") }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.bind(fd, .V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port }) catch {
+        _ => fail Failed { why: "cannot use UDP port $port (is hyprvein already running?)" }
+    }
+    std.sys.Net.connect_fd(fd, .V4 { ip, port }) catch { e => fail net(e, "cannot reach") }
+    std.sys.Net.set_nonblocking(fd, true) catch { e => fail net(e, "cannot set up the socket") }
     let secret = keys.private_key_or_new(place) catch { keys.Problem { why } => fail Failed { why } }
     let nonce = std.sys.Random.bytes(32) catch { _ => fail Failed { why: "cannot get random bytes" } }
     let run = pairing.Pairing.new(std.crypto.x25519_public(secret), pairing.key_of(nonce))
 
-    let fd = std.sys.Net.socket(.V4, .Datagram) catch { e => fail net(e, "cannot open a socket") }
-    defer std.sys.Net.close_quiet(move fd)
-    std.sys.Net.bind(fd, .V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: PORT }) catch {
-        _ => fail Failed { why: "cannot use UDP port $PORT (is hyprvein already running?)" }
-    }
-    std.sys.Net.connect_fd(fd, .V4 { ip, port: PORT }) catch { e => fail net(e, "cannot reach") }
-    std.sys.Net.set_nonblocking(fd, true) catch { e => fail net(e, "cannot set up the socket") }
-
     let before = keys.peer_key(place, ip) catch { keys.Problem { why } => fail Failed { why } }
     if before.is_some() {
-        say("already paired with ${ip.text()}: this replaces the old pairing once you answer y")?
+        say("already paired with ${ip.text()}: this replaces the old pairing once the codes match")?
     }
     say("pairing with ${ip.text()}: now run \"hyprvein pair\" on the other computer, with this one's address")?
     let (out, buf) = (std.bytes.Bytes.new(), std.bytes.Bytes.with_capacity(2048))
@@ -93,7 +94,7 @@ priv fn pair(peer: str) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys
     }
     let .Some(code) = run.code() else { fail Failed { why: "no code: the other computer never revealed its key" } }
     let .Some(theirs) = run.peer() else { fail Failed { why: "no key from the other computer" } }
-    if !confirm(peer, code)? { fail Failed { why: "not paired: nothing was saved" } }
+    confirm(peer, code)?
     keys.save_peer(place, ip, theirs) catch { keys.Problem { why } => fail Failed { why } }
     say("paired with ${ip.text()}: run \"hyprvein share EDGE ${ip.text()}\" on both computers")?
 }

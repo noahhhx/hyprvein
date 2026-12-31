@@ -132,6 +132,11 @@ pub fn Pairing.code(p: Pairing) -> Option<u32> {
     .Some((std.bytes.load_u64_be(h, 0) % 1_000_000).to_u32())
 }
 
+/// Whether `typed`, the code read off the other computer's screen, is `code`: spaces do not matter.
+pub fn matches(code: u32, typed: str) -> bool {
+    typed.replace(" ", "") == show(code).replace(" ", "")
+}
+
 /// `123 456`, padded with zeros.
 pub fn show(code: u32) -> str {
     let (hi, lo) = (code / 1000, code % 1000)

@@ -10,6 +10,8 @@ priv const QUIET_US: u64 = 50_000
 /// End the crossing when the peer has been silent this long.
 priv const LOST_US: u64 = 500_000
 priv const HELLO_US: u64 = 1_000_000
+/// Datagrams handled per wake, so a flood cannot starve local input and `tick`.
+priv const BURST: u64 = 64
 /// The edge does nothing until the peer is heard, and again once it's silent this long.
 priv const OFFLINE_US: u64 = 3_000_000
 
@@ -271,13 +273,24 @@ priv fn on_datagram(mut n: Node, data: [u8], mut plain: std.bytes.Bytes, mut rep
     }
 }
 
+/// Handle what has arrived, at most `BURST` datagrams, and say how many. The poll is
+/// level-triggered, so the rest are picked up on the next wake.
+priv fn drain(mut n: Node, mut buf: [u8; 1097], mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes, recv: (mut [u8]) -> u32) -> u64 needs { native.Shim, std.sys.Stdio, std.sys.Random } fails { Failed } {
+    for taken in 0..BURST {
+        let len = recv(mut buf).to_u64()
+        if len == 0 { return taken }
+        on_datagram(mut n, buf[0..len], mut plain, mut reply)?
+    }
+    BURST
+}
+
 priv fn online(n: Node, now: u64) -> bool { n.heard > 0 && now - n.heard < OFFLINE_US }
 
 /// Send what is due and notice silence.
-priv fn tick(mut n: Node) needs { native.Shim, std.sys.Stdio, std.sys.Random } fails { Failed } {
+priv fn tick(mut n: Node) needs { native.Shim, std.sys.Stdio, std.sys.Random, std.sys.Clock } fails { Failed } {
     let now = native.Shim.now_us()
     restock(mut n)?
-    if n.chan.poll(now, mut n.sealed) { native.Shim.send(n.s, n.sealed) }
+    if n.chan.poll(now, std.sys.Clock.wall().ns.to_u64(), mut n.sealed) { native.Shim.send(n.s, n.sealed) }
     if n.tx.flush(now) { n.dirty = true }
     if n.tx.active {
         let last = if n.heard > n.since { n.heard } else { n.since }
@@ -337,6 +350,7 @@ priv fn quit(mut n: Node) needs { native.Shim } fails { Failed } {
 
 /// Who we are and who `peer` is, from the files `hyprvein pair` left in `place`.
 priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.sys.Fs } fails { Failed } {
+    keys.ensure_dir(place) catch { keys.Problem { why } => fail Failed { why } }
     let theirs = keys.peer_key(place, peer) catch { keys.Problem { why } => fail Failed { why } }
     let .Some(key) = theirs else {
         let ip = peer.text()
@@ -347,7 +361,7 @@ priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.
 }
 
 /// Share the mouse and keyboard with `peer` through `edge` until Hyprland goes away or we are told to stop.
-priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shim, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random } fails { Failed } {
+priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shim, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
     let ip = std.sys.Ipv4Addr.parse(peer) catch { _ => fail Failed { why: "bad address: $peer (use four numbers, like 192.168.1.20)" } }
     // Before Hyprland is touched: an unpaired computer fails here.
     let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
@@ -369,6 +383,7 @@ priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shi
     let (plain, reply) = (std.bytes.Bytes.with_capacity(wire.MAX_PACKET), std.bytes.Bytes.with_capacity(HANDSHAKE))
     let ev = native.Event {}
     let buf: [u8; 1097] = [0; 1097]
+    say("waiting for the other computer")?
     while true {
         let got = native.Shim.wait(s, patience(n), spin)
         check(got)?
@@ -377,11 +392,7 @@ priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shi
             return
         }
         if got & native.HAS_PACKET != 0 {
-            loop {
-                let len = native.Shim.recv(s, mut buf).to_u64()
-                if len == 0 { break }
-                on_datagram(mut n, buf[0..len], mut plain, mut reply)?
-            }
+            drain(mut n, mut buf, mut plain, mut reply) { b => native.Shim.recv(s, mut b) }?
             inject(mut n)?
             if n.owe_ack {
                 n.owe_ack = false

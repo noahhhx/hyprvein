@@ -192,3 +192,29 @@ test "anything that is not a packet is ignored and changes nothing" {
     a.receive(good)?
     assert packet(a)[1] & REVEAL != 0
 }
+
+test "only the code shown on the other screen pairs, with or without the space" {
+    assert matches(123456, "123 456")
+    assert matches(123456, "123456")
+    assert matches(123456, "1 2 3 4 5 6")
+    assert matches(123456, "  123 456  ")
+    // Leading zeros are part of the code.
+    assert matches(7, "000 007")
+    assert matches(7, "000007")
+    assert !matches(7, "7")
+    assert !matches(7, "007")
+    assert matches(0, "000000")
+    assert !matches(123456, "123 457")
+    assert !matches(123456, "654 321")
+    // An answer to the old question, or no answer at all.
+    assert !matches(123456, "")
+    assert !matches(123456, " ")
+    assert !matches(123456, "y")
+    assert !matches(123456, "yes")
+    assert !matches(123456, "Y\n")
+    // Too long, or the code with more after it.
+    assert !matches(123456, "123 4567")
+    assert !matches(123456, "1234560")
+    assert !matches(123456, "123456 y")
+    assert !matches(123456, "123,456")
+}

@@ -39,3 +39,47 @@ test "sharing with a computer we never paired with fails and says how to pair" {
         assert reason(try open_channel(d, ip("10.0.0.2"))).contains("peers")
     }
 }
+
+/// Let go, as `chmod` would, on a real directory.
+priv fn chmod(mode: str, path: str) needs { std.sys.Process } {
+    let c = std.sys.command("chmod")
+    c.args.push(mode.clone())
+    c.args.push(path.clone())
+    let r: Option<std.sys.Output> = try std.sys.Process.run(c)
+    assert r.is_some()
+}
+
+test "sharing makes the state directory private, and refuses one others can change" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("state/hyprvein")?
+        assert reason(try open_channel(d, ip("10.0.0.2"))).contains("not paired")
+        assert std.sys.Fs.stat(d)?.mode & 0o777 == 0o700
+        // Someone who can change it could swap the key and the peers.
+        chmod("770", d)
+        assert reason(try open_channel(d, ip("10.0.0.2"))).contains("can be changed by others")
+    }
+}
+
+/// A node on a socket nobody reads; only its channel and local state matter.
+priv fn idle() -> Node {
+    Node {
+        s: native.dummy(), edge: .Right, chan: Channel.new([1; 32], key_b()), peer: "10.0.0.2"
+        out: std.bytes.Bytes.new()
+        sealed: std.bytes.Bytes.new()
+    }
+}
+
+test "a flood of datagrams is handled a burst at a time" {
+    provide { native.Shim, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        let n = idle()
+        let (buf, plain, reply) = ([0u8; 1097], std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        // Every `recv` finds another datagram of junk, forever.
+        let handled = drain(mut n, mut buf, mut plain, mut reply) { _ => 5 }?
+        assert handled == 64
+        // A quiet socket is read until it says so.
+        let quiet = drain(mut n, mut buf, mut plain, mut reply) { _ => 0 }?
+        assert quiet == 0
+    }
+}

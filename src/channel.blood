@@ -3,13 +3,15 @@
 ///
 /// Every datagram starts with its type. Type 4 is the pairing command's and never reaches here.
 ///
-///   1  `-> e, es, ss` of a Noise KK handshake (48 bytes)
+///   1  `-> e, es, ss` of a Noise KK handshake, whose payload is the sender's wall clock in
+///      nanoseconds, u64 little-endian (57 bytes)
 ///   2  `<- e, ee, se` (48 bytes)
 ///   3  counter u64 little-endian, then ChaCha20-Poly1305 of one `wire` packet
 ///
 /// The computer with the lower static public key starts handshakes. Whoever hears a message 1
 /// answers it but keeps its old keys, since message 1 can be a replay, and trades up only when
-/// a packet authenticates under the new ones. The inner protocol already tolerates loss and
+/// a packet authenticates under the new ones. A message 1 whose clock is not newer than the
+/// newest accepted is a replay and is ignored. The inner protocol already tolerates loss and
 /// reordering, so a packet is simply dropped unless its counter is higher than any accepted.
 namespace hyprvein
 
@@ -18,8 +20,10 @@ priv const SECOND: u8 = 2
 priv const DATA: u8 = 3
 /// The type and counter before, and the tag after, a sealed packet.
 pub const OVERHEAD: u64 = 25
-/// A whole handshake datagram, with no payload: type, ephemeral key and tag.
+/// A whole message 2, with no payload: type, ephemeral key and tag.
 pub const HANDSHAKE: u64 = 49
+/// A whole message 1: a message 2 and the 8-byte clock.
+priv const FIRST_LEN: u64 = 57
 /// A silent peer this long is gone, and the initiator starts a handshake.
 priv const SILENT_US: u64 = 1_500_000
 /// Until something authentic arrives, a new handshake this often.
@@ -73,6 +77,10 @@ pub struct Channel {
     spare: Option<[u8; 32]> = .None
     /// A message 1 was refused and said so.
     refusing: bool = false
+    /// The newest clock in an authentic message 1, which only moves after it authenticated.
+    newest: Option<u64> = .None
+    /// The clock in our last message 1, which the next must beat.
+    stamped: u64 = 0
 }
 
 /// A channel to the peer with public key `peer`, who is the initiator if its key is higher.
@@ -111,14 +119,18 @@ pub fn Channel.seal(mut c: Channel, plain: [u8], mut out: std.bytes.Bytes) -> bo
 
 /// A message 1 to send when the peer has been silent, replacing `out`: only the initiator does
 /// this, at once at first and then every `ASK_US`, and every one has a new ephemeral key.
-pub fn Channel.poll(mut c: Channel, now: u64, mut out: std.bytes.Bytes) -> bool {
+/// `wall` is the wall clock in nanoseconds, and each message 1 carries a larger number than the last.
+pub fn Channel.poll(mut c: Channel, now: u64, wall: u64, mut out: std.bytes.Bytes) -> bool {
     if c.role != .Initiator { return false }
     if c.heard is .Some(h) && since(now, h) < SILENT_US { return false }
     if c.asked is .Some(a) && since(now, a) < ASK_US { return false }
     let .Some(e) = c.spare else { return false }
     out.clear()
     out.push_byte(FIRST)
-    let i = noise.initiate(noise.PROLOGUE, c.s, c.peer, e, [], mut out) catch {
+    let stamp = if wall > c.stamped { wall } else { c.stamped + 1 }
+    let clock: [u8; 8] = [0; 8]
+    std.bytes.store_u64_le_slice(mut clock, 0, stamp)
+    let i = noise.initiate(noise.PROLOGUE, c.s, c.peer, e, clock, mut out) catch {
         noise.Bad {} => {
             out.clear()
             return false
@@ -126,6 +138,7 @@ pub fn Channel.poll(mut c: Channel, now: u64, mut out: std.bytes.Bytes) -> bool 
     }
     c.asking = .Some(i)
     c.asked = .Some(now)
+    c.stamped = stamp
     c.spare = .None
     true
 }
@@ -138,7 +151,7 @@ pub fn Channel.receive(mut c: Channel, data: [u8], now: u64, mut plain: std.byte
     if data[0] == DATA {
         on_data(mut c, data, now, mut plain)
     } else if data[0] == FIRST {
-        on_first(mut c, data, mut reply)
+        on_first(mut c, data, now, mut reply)
     } else if data[0] == SECOND {
         on_second(mut c, data, now)
     } else {
@@ -171,19 +184,34 @@ priv fn on_data(mut c: Channel, data: [u8], now: u64, mut plain: std.bytes.Bytes
     .Nothing
 }
 
-priv fn on_first(mut c: Channel, data: [u8], mut reply: std.bytes.Bytes) -> Heard {
-    if c.role != .Responder || data.len() != HANDSHAKE { return .Nothing }
+/// A message 1 we cannot use: said once until the next session, and not while the peer is talking.
+priv fn refuse(mut c: Channel, now: u64) -> Heard {
+    if c.refusing { return .Nothing }
+    if c.heard is .Some(h) && since(now, h) < SILENT_US { return .Nothing }
+    c.refusing = true
+    .Refused
+}
+
+priv fn on_first(mut c: Channel, data: [u8], now: u64, mut reply: std.bytes.Bytes) -> Heard {
+    if data.len() != FIRST_LEN { return .Nothing }
+    // Only the responder hears message 1s, so the peer holds other keys than we think.
+    if c.role == .Initiator { return refuse(mut c, now) }
     let .Some(e) = c.spare else { return .Nothing }
     let said = std.bytes.Bytes.new()
     reply.push_byte(SECOND)
     let keys = noise.respond(noise.PROLOGUE, c.s, c.peer, e, data[1..], mut said, [], mut reply) catch {
         noise.Bad {} => {
             reply.clear()
-            if c.refusing { return .Nothing }
-            c.refusing = true
-            return .Refused
+            return refuse(mut c, now)
         }
     }
+    // It authenticated, so the answer is ready; send it only if its clock is newer than any before.
+    let newer = said.len() == 8 && (if c.newest is .Some(n) { std.bytes.load_u64_le(said, 0) > n } else { true })
+    if !newer {
+        reply.clear()
+        return .Nothing
+    }
+    c.newest = .Some(std.bytes.load_u64_le(said, 0))
     c.pending = .Some(Session { send: keys.send, recv: keys.recv })
     c.spare = .None
     .Reply
