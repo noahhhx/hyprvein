@@ -11,7 +11,7 @@ Package {
             "send", "recv", "sendmsg", "recvmsg", "mmap", "munmap", "memcpy", "connect", "setsockopt"
             "getpid", "xkb_*"
             // Only the tests' fake compositor.
-            "socketpair", "close"
+            "socketpair", "close", "raise"
         ]
         linux: Link {
             libs: ["xkbcommon"]
