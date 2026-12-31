@@ -102,13 +102,11 @@ pub extern service Sys {
     fn copy_out(dst: u64, @ptr src: [u8], len: u64) -> u64 = "memcpy"
     fn connect(fd: i32, @ptr addr: [u8], len: u32) -> i32 fails { std.os.Errno } = "connect"
     fn setsockopt(fd: i32, level: i32, name: i32, @ptr value: [u8], len: u32) -> i32 fails { std.os.Errno } = "setsockopt"
-    fn sigprocmask(how: i32, @ptr set: [u8], old: u64) -> i32 = "sigprocmask"
-    fn signalfd(fd: i32, @ptr set: [u8], flags: i32) -> i32 fails { std.os.Errno } = "signalfd"
     fn getpid() -> i32 = "getpid"
 }
 
 /// Everything outside Blood that a session calls.
-pub layer Os = { std.os.Libc, Sys, hyprvein.xkb.Xkb }
+pub layer Os = { std.os.Libc, std.sys.ProcSys, std.os.EpollSys, Sys, hyprvein.xkb.Xkb }
 
 priv const AF_UNIX: i32 = 1
 priv const AF_INET: i32 = 2
@@ -538,10 +536,11 @@ priv fn Session.start(mut s: Session) -> bool needs { Os, std.sys.Clock, std.sys
     let _ = Sys.copy_out(s.page, iov, 16)
 
     // Ctrl+C, kill and a closed terminal arrive through `wait`, so a crossing can end before we do.
-    let set: [u8; 128] = [0; 128]
-    std.bytes.store_u64_le_slice(mut set, 0, QUIT_SIGNALS)
-    let _ = Sys.sigprocmask(SIG_BLOCK, set, 0)
-    s.sig = Sys.signalfd(-1, set, SFD_NONBLOCK | SFD_CLOEXEC) catch { std.os.Errno { .. } => return false }
+    let set = std.sys.SigSet { words: [0; 16] }
+    set.words[0] = QUIT_SIGNALS
+    let old = std.sys.SigSet { words: [0; 16] }
+    let _ = std.sys.ProcSys.sigmask(SIG_BLOCK, mut set, mut old)
+    s.sig = std.os.EpollSys.signalfd(-1, set, SFD_NONBLOCK | SFD_CLOEXEC) catch { std.os.Errno { .. } => return false }
 
     let pointers = s.bind(.PointerManager, 2)
     if pointers == 0 { return false }
