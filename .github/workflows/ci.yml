@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Container jobs default to sh.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   nix:
     runs-on: ubuntu-latest
