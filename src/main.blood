@@ -1,4 +1,4 @@
-/// Share one mouse between two computers running Hyprland.
+/// Share one mouse and keyboard between two computers running Hyprland.
 namespace hyprvein
 
 pub struct Failed { why: str }
@@ -10,6 +10,7 @@ priv const USAGE: str = """
            hyprvein bench N [spin]
 
     share  pushing the cursor through EDGE (left, right, top or bottom) moves it to PEER_IP.
+           The keyboard follows the cursor. Ctrl+Super+Escape brings the cursor back.
            Input is NOT encrypted yet: only use it on a network you trust.
     bench  time N motions on this computer: virtual mouse -> Hyprland -> capture
     spin   poll without sleeping: lower latency, one busy core
@@ -48,6 +49,7 @@ priv fn wait_for(s: native.Session, kind: u32, mut ev: native.Event, spin: bool)
         }
         let got = native.Shim.wait(s, 2000, spin)
         check(got)?
+        if got & native.QUIT != 0 { fail Failed { why: "interrupted" } }
         if got == 0 { fail Failed { why: "timed out waiting for event $kind" } }
     }
 }

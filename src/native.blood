@@ -26,10 +26,17 @@ pub const MOTION: u32 = 5
 pub const BUTTON: u32 = 6
 pub const SCROLL: u32 = 7
 pub const SCROLL_STOP: u32 = 8
+/// `code` is the evdev key and `x` is 1 for a press, as for `BUTTON`.
+pub const KEY: u32 = 9
+/// Only ever sent to the peer: `a` has bit 0 for Caps Lock and bit 1 for Num Lock.
+pub const LOCKS: u32 = 10
+pub const KEYS_LOST: u32 = 11
 
 /// Bits of `Shim.wait`.
 pub const HAS_INPUT: i32 = 1
 pub const HAS_PACKET: i32 = 2
+/// SIGINT, SIGTERM or SIGHUP arrived, and stays set.
+pub const QUIT: i32 = 4
 
 pub extern service Shim {
     fn now_us() -> u64 = "hv_now_us"
@@ -45,6 +52,9 @@ pub extern service Shim {
     fn release(s: Session, id: u32, x: f64, y: f64) = "hv_release"
     fn move_by(s: Session, dx: i32, dy: i32) = "hv_move"
     fn button(s: Session, code: u32, down: bool) = "hv_button"
+    fn key(s: Session, code: u32, down: bool) = "hv_key"
+    fn locks(s: Session) -> u32 = "hv_locks"
+    fn set_locks(s: Session, bits: u32) = "hv_set_locks"
     fn scroll(s: Session, dx: i32, dy: i32, wheel: bool) = "hv_scroll"
     fn scroll_stop(s: Session, x: bool, y: bool) = "hv_scroll_stop"
     fn flush(s: Session) -> i32 = "hv_flush"

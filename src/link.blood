@@ -2,6 +2,29 @@
 /// Pure state, so loss and reordering can be tested without a network.
 namespace hyprvein
 
+/// A button or key, which stays held until its release.
+@derive(Copy, Eq)
+pub struct Press {
+    kind: u32
+    code: u32
+}
+
+/// A key release held back to see whether it is Hyprland's fake repeat.
+@derive(Copy)
+pub struct Release {
+    code: u32
+    at: u64
+}
+
+/// Hyprland fakes a key repeat as a release then a press, in one go. This far apart is a real tap.
+priv const REPEAT_US: u64 = 1000
+/// No repeat starts this soon after the press, so a macro's quick double press is real.
+priv const REPEAT_DELAY_US: u64 = 30_000
+
+/// Escape ends the crossing while one key of each pair is held: Ctrl and Super, left or right.
+priv const HOME_KEY: u32 = 1
+priv const HOME_MODS: [[u32; 2]; 2] = [[29, 97], [125, 126]]
+
 pub struct Sender {
     active: bool = false
     epoch: u64 = 0
@@ -13,10 +36,14 @@ pub struct Sender {
     /// Events not acked yet; the first is number `first`.
     events: Vec<wire.Input> = []
     first: u32 = 1
-    /// Buttons pressed during this crossing and not yet let go.
-    down: Vec<u32> = []
-    /// Buttons pressed here before crossing and let go after: our own apps still need the release.
-    owed: Vec<u32> = []
+    /// Buttons and keys pressed during this crossing and not yet let go.
+    down: Vec<Press> = []
+    /// Pressed here before crossing and let go after: our own apps still need the release.
+    owed: Vec<Press> = []
+    held: Option<Release> = .None
+    /// The last key pressed, and when.
+    last: u32 = 0
+    last_at: u64 = 0
 }
 
 /// Begin a crossing. `epoch` must be higher than any before it.
@@ -31,28 +58,78 @@ pub fn Sender.start(mut s: Sender, epoch: u64, along: u32) {
     s.events.clear()
     s.first = 1
     s.down.clear()
+    s.held = .None
+}
+
+/// Send a held-back release now, where the cursor still is.
+pub fn Sender.release_held(mut s: Sender) {
+    if s.held is .Some(r) {
+        s.held = .None
+        let _ = record(mut s, native.KEY, r.code, false)
+    }
+}
+
+/// Send a held-back release once it has waited out `REPEAT_US`; whether it did.
+pub fn Sender.flush(mut s: Sender, now: u64) -> bool {
+    let .Some(r) = s.held else { return false }
+    if now >= r.at && now - r.at < REPEAT_US { return false }
+    s.release_held()
+    true
 }
 
 pub fn Sender.motion(mut s: Sender, dx: f64, dy: f64) {
+    s.release_held()
     s.x += (dx * 256.0).to_i64()
     s.y += (dy * 256.0).to_i64()
 }
 
 pub fn Sender.event(mut s: Sender, kind: u32, code: u32, a: i32, b: i32) {
+    s.release_held()
     s.events.push(wire.Input { kind, code, x: s.x, y: s.y, a, b })
 }
 
-/// A button event, unless it ends a press the peer never saw.
-pub fn Sender.button(mut s: Sender, code: u32, pressed: bool) {
-    if pressed {
-        s.down.push(code)
-    } else if s.down.contains(code) {
-        s.down.retain { c => c != code }
-    } else {
-        s.owed.push(code)
-        return
+priv fn home_chord(s: Sender) -> bool {
+    for pair in HOME_MODS {
+        if !s.down.contains(Press { kind: native.KEY, code: pair[0] }) && !s.down.contains(Press { kind: native.KEY, code: pair[1] }) {
+            return false
+        }
     }
-    s.event(native.BUTTON, code, if pressed { 1 } else { 0 }, 0)
+    true
+}
+
+/// A button or key event, unless it ends a press the peer never saw. Whether it is the home chord.
+priv fn record(mut s: Sender, kind: u32, code: u32, pressed: bool) -> bool {
+    let p = Press { kind, code }
+    if pressed {
+        if kind == native.KEY && code == HOME_KEY && home_chord(s) { return true }
+        s.down.push(p)
+    } else if s.down.contains(p) {
+        s.down.retain { q => q != p }
+    } else {
+        s.owed.push(p)
+        return false
+    }
+    s.events.push(wire.Input { kind, code, x: s.x, y: s.y, a: if pressed { 1 } else { 0 }, b: 0 })
+    false
+}
+
+/// A button or key event, stamped `at` by the compositor. True when it is the home chord, which isn't sent.
+pub fn Sender.press(mut s: Sender, kind: u32, code: u32, pressed: bool, at: u64) -> bool {
+    if kind == native.KEY && pressed && s.held is .Some(r) && r.code == code && at >= r.at && at - r.at < REPEAT_US && (s.last != code || at >= s.last_at + REPEAT_DELAY_US) {
+        // The key never went up: forwarding this would fire its binds again.
+        s.held = .None
+        return false
+    }
+    s.release_held()
+    if kind == native.KEY && !pressed {
+        s.held = .Some(Release { code, at })
+        return false
+    }
+    if kind == native.KEY {
+        s.last = code
+        s.last_at = at
+    }
+    record(mut s, kind, code, pressed)
 }
 
 /// Whether the peer may be missing something.
@@ -92,8 +169,8 @@ pub struct Receiver {
     applied: u32 = 0
     x: i64 = 0
     y: i64 = 0
-    /// Buttons the peer is holding here.
-    held: Vec<u32> = []
+    /// Buttons and keys the peer is holding here.
+    held: Vec<Press> = []
 }
 
 pub fn Receiver.start(mut r: Receiver, epoch: u64) {
@@ -121,11 +198,12 @@ pub fn Receiver.apply(mut r: Receiver, head: wire.Head, data: [u8], mut ops: Vec
         let e = wire.event(data, i)
         r.applied += 1
         move_to(mut r, e.x, e.y, mut ops)
-        if e.kind == native.BUTTON {
-            let was_held = r.held.contains(e.code)
+        if e.kind == native.BUTTON || e.kind == native.KEY {
+            let p = Press { kind: e.kind, code: e.code }
+            let was_held = r.held.contains(p)
             // A release whose press happened on the other computer means nothing here.
             if was_held == (e.a != 0) { continue }
-            if was_held { r.held.retain { c => c != e.code } } else { r.held.push(e.code) }
+            if was_held { r.held.retain { q => q != p } } else { r.held.push(p) }
         }
         ops.push(e)
     }
@@ -139,8 +217,8 @@ pub fn Receiver.apply(mut r: Receiver, head: wire.Head, data: [u8], mut ops: Vec
 /// End the crossing, releasing whatever is still held.
 pub fn Receiver.stop(mut r: Receiver, mut ops: Vec<wire.Input>) {
     r.active = false
-    for code in r.held {
-        ops.push(wire.Input { kind: native.BUTTON, code, x: 0, y: 0, a: 0, b: 0 })
+    for p in r.held {
+        ops.push(wire.Input { kind: p.kind, code: p.code, x: 0, y: 0, a: 0, b: 0 })
     }
     r.held.clear()
 }

@@ -6,6 +6,7 @@
 ///
 /// An epoch is one crossing. `x` and `y` are the total motion since it began, in 1/256 px, so a
 /// packet makes up for any motion lost before it. Events repeat in every packet until acked.
+/// A `BYE` is just a header: the crossing of that epoch is over.
 namespace hyprvein.wire
 
 pub const MAGIC: u32 = 0x3156_5948
@@ -19,11 +20,13 @@ pub const HELLO: u8 = 1
 pub const INPUT: u8 = 2
 pub const ACK: u8 = 3
 pub const RETURN: u8 = 4
+/// The sender ended the crossing itself: it came home, or Hyprland took the mouse back.
+pub const BYE: u8 = 5
 
 /// Flag: answer this with an `ACK`.
 pub const WANT_ACK: u8 = 1
 
-/// Something that must arrive exactly once and in order. Kinds are the shim's; `KEY` can join them.
+/// Something that must arrive exactly once and in order. Kinds are the shim's.
 @derive(Copy, Eq)
 pub struct Input {
     pub kind: u32

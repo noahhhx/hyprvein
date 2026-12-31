@@ -94,7 +94,7 @@ test "a duplicate or late packet changes nothing" {
     assert r.x == 2560
 }
 
-test "ending a crossing releases held buttons" {
+test "ending a crossing releases held buttons and keys" {
     let s = Sender {}
     let r = Receiver {}
     let ops: Vec<wire.Input> = []
@@ -103,22 +103,136 @@ test "ending a crossing releases held buttons" {
     r.start(1)
     s.event(native.BUTTON, 273, 0, 0)
     s.event(native.BUTTON, 272, 1, 0)
+    s.press(native.KEY, 30, true, 0)
     s.packet(false, mut out)
     deliver(mut s, mut r, out, false, mut ops)
-    assert ops.len() == 1
-    r.stop(mut ops)
     assert ops.len() == 2
-    assert ops[1].code == 272 && ops[1].a == 0
+    r.stop(mut ops)
+    assert ops.len() == 4
+    assert ops[2].kind == native.BUTTON && ops[2].code == 272 && ops[2].a == 0
+    assert ops[3].kind == native.KEY && ops[3].code == 30 && ops[3].a == 0
 }
 
-test "a drag that began before the crossing is owed here, not sent" {
+test "a drag or a key held before the crossing is owed here, not sent" {
     let s = Sender {}
     s.start(1, 0)
-    s.button(272, false)
+    s.press(native.BUTTON, 272, false, 0)
+    s.press(native.KEY, 30, false, 0)
+    s.release_held()
     assert s.events.len() == 0
-    assert s.owed == [272]
-    s.button(272, true)
-    s.button(272, false)
+    assert s.owed == [Press { kind: native.BUTTON, code: 272 }, Press { kind: native.KEY, code: 30 }]
+    s.press(native.BUTTON, 272, true, 0)
+    s.press(native.BUTTON, 272, false, 0)
     assert s.events.len() == 2
-    assert s.owed.len() == 1
+    assert s.owed.len() == 2
+}
+
+test "keys arrive once, in order and in place, through heavy loss" {
+    let s = Sender {}
+    let r = Receiver {}
+    let ops: Vec<wire.Input> = []
+    let out = std.bytes.Bytes.new()
+    s.start(1, 0)
+    r.start(1)
+    for i in 0u32..400 {
+        s.motion(1.0, 0.0)
+        if i % 4 == 0 { s.press(native.KEY, 30, i % 8 == 0, (i * 10_000).to_u64()) }
+        s.packet(false, mut out)
+        if i % 3 == 0 { deliver(mut s, mut r, out, i % 2 == 0, mut ops) }
+    }
+    s.release_held()
+    while s.pending() {
+        s.packet(true, mut out)
+        deliver(mut s, mut r, out, false, mut ops)
+    }
+    let keys = ops.filter { o => o.kind == native.KEY }
+    assert keys.len() == 100
+    for i in 0..keys.len() {
+        assert keys[i].x == (i.to_i64() * 4 + 1) * 256
+        assert (keys[i].a != 0) == (i % 2 == 0)
+    }
+    assert r.held.len() == 0
+}
+
+test "a fake repeat sends nothing, but a quick double tap sends every press" {
+    let s = Sender {}
+    s.start(1, 0)
+    s.press(native.KEY, 17, true, 100)
+    // Hyprland repeats a held key as a release and a press in the same instant.
+    s.press(native.KEY, 17, false, 55_000)
+    s.press(native.KEY, 17, true, 55_050)
+    s.press(native.KEY, 17, false, 56_000)
+    s.press(native.KEY, 17, true, 56_999)
+    assert s.events.len() == 1
+    assert s.down == [Press { kind: native.KEY, code: 17 }]
+    s.press(native.KEY, 17, false, 100_000)
+    s.press(native.KEY, 17, true, 150_000)
+    s.press(native.KEY, 17, false, 200_000)
+    assert s.flush(300_000)
+    assert s.events.len() == 4
+    assert s.down.len() == 0
+}
+
+test "a macro typing the same letter twice at once is not a repeat" {
+    let s = Sender {}
+    s.start(1, 0)
+    s.press(native.KEY, 46, true, 100_000)
+    s.press(native.KEY, 46, false, 100_020)
+    s.press(native.KEY, 46, true, 100_040)
+    s.press(native.KEY, 46, false, 100_060)
+    s.release_held()
+    assert s.events.len() == 4
+}
+
+test "a held-back release goes out before whatever comes next, where it happened" {
+    let s = Sender {}
+    s.start(1, 0)
+    s.press(native.KEY, 30, true, 0)
+    s.motion(2.0, 0.0)
+    s.press(native.KEY, 30, false, 100_000)
+    assert s.events.len() == 1
+    s.motion(3.0, 0.0)
+    assert s.events.len() == 2
+    assert s.events[1].a == 0 && s.events[1].x == 512
+    assert s.x == 1280
+    s.press(native.KEY, 31, true, 200_000)
+    s.press(native.KEY, 31, false, 200_100)
+    s.press(native.KEY, 32, true, 200_200)
+    assert s.events.len() == 5
+    assert s.events[3].code == 31 && s.events[3].a == 0 && s.events[4].code == 32
+}
+
+test "a held-back release waits out the repeat window, then goes by itself" {
+    let s = Sender {}
+    s.start(1, 0)
+    s.press(native.KEY, 30, true, 0)
+    s.press(native.KEY, 30, false, 10_000)
+    assert !s.flush(10_500)
+    assert s.events.len() == 1
+    assert s.flush(11_000)
+    assert s.events.len() == 2
+    assert !s.flush(20_000)
+}
+
+test "Ctrl+Super+Escape goes home, on either side, and is not sent" {
+    for (ctrl, meta) in [(29u32, 125u32), (97, 126), (29, 126), (97, 125)] {
+        let s = Sender {}
+        s.start(1, 0)
+        assert !s.press(native.KEY, ctrl, true, 0)
+        assert !s.press(native.KEY, meta, true, 1)
+        assert s.press(native.KEY, 1, true, 2)
+        assert s.events.len() == 2
+        assert !s.down.contains(Press { kind: native.KEY, code: 1 })
+    }
+}
+
+test "Escape alone, or with only Ctrl or Super, is an ordinary key" {
+    let cases: Vec<Vec<u32>> = [[], [29], [125], [97], [126], [29, 97]]
+    for held in cases {
+        let s = Sender {}
+        s.start(1, 0)
+        for code in held { s.press(native.KEY, code, true, 0) }
+        assert !s.press(native.KEY, 1, true, 1)
+        assert s.events.len() == held.len() + 1
+    }
 }

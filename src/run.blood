@@ -45,6 +45,8 @@ pub struct Node {
     ops: Vec<wire.Input> = []
     /// Ask for an ack on every packet and collect round trips.
     stats: bool = false
+    /// Our Caps Lock and Num Lock when the cursor left.
+    locks: u32 = 0
     rtt: Vec<u64> = []
 }
 
@@ -53,14 +55,20 @@ priv fn send_head(mut n: Node, head: wire.Head) needs { native.Shim } {
     native.Shim.send(n.s, n.out)
 }
 
+priv fn put(n: Node, kind: u32, code: u32, down: bool) needs { native.Shim } {
+    if kind == native.KEY { native.Shim.key(n.s, code, down) } else { native.Shim.button(n.s, code, down) }
+}
+
 /// Do what the peer asked for.
 priv fn inject(mut n: Node) needs { native.Shim } fails { Failed } {
     if n.ops.len() == 0 { return }
     for op in n.ops {
         if op.kind == native.MOTION {
             native.Shim.move_by(n.s, op.a, op.b)
-        } else if op.kind == native.BUTTON {
-            native.Shim.button(n.s, op.code, op.a != 0)
+        } else if op.kind == native.BUTTON || op.kind == native.KEY {
+            put(n, op.kind, op.code, op.a != 0)
+        } else if op.kind == native.LOCKS {
+            native.Shim.set_locks(n.s, op.a.to_u32())
         } else if op.kind == native.SCROLL {
             native.Shim.scroll(n.s, op.a, op.b, op.code != 0)
         } else if op.kind == native.SCROLL_STOP {
@@ -71,13 +79,26 @@ priv fn inject(mut n: Node) needs { native.Shim } fails { Failed } {
     check(native.Shim.flush(n.s))?
 }
 
-/// Our capture is over: finish any drag that started here and ended on the peer.
+/// Our capture is over: finish any drag or keypress that started here and ended on the peer.
 priv fn settle(mut n: Node) needs { native.Shim } fails { Failed } {
+    let crossed = n.tx.active
     n.captured = false
+    n.tx.release_held()
     n.tx.active = false
-    for code in n.tx.owed { native.Shim.button(n.s, code, false) }
+    let typed = n.tx.owed.filter { p => p.kind == native.KEY }.len() > 0
+    for p in n.tx.owed { put(n, p.kind, p.code, false) }
+    if crossed {
+        // Local apps heard nothing of modifiers let go or locks toggled meanwhile.
+        let locks = native.Shim.locks(n.s)
+        if typed || locks != n.locks { native.Shim.set_locks(n.s, locks) }
+    }
     n.tx.owed.clear()
     check(native.Shim.flush(n.s))?
+}
+
+priv fn send_bye(mut n: Node) needs { native.Shim } {
+    let epoch = n.tx.epoch
+    send_head(mut n, wire.Head { kind: wire.BYE, epoch })
 }
 
 /// Put our cursor just inside the edge, ending any capture.
@@ -85,6 +106,12 @@ priv fn land(mut n: Node, along: u32) needs { native.Shim } fails { Failed } {
     let (x, y) = n.edge.inside(n.span, along)
     native.Shim.release(n.s, n.id, x, y)
     settle(mut n)?
+}
+
+/// Tell the peer we are done, then put our cursor just inside the edge.
+priv fn come_home(mut n: Node, along: u32) needs { native.Shim } fails { Failed } {
+    send_bye(mut n)
+    land(mut n, along)?
 }
 
 priv fn on_local(mut n: Node, ev: native.Event) needs { native.Shim, std.sys.Stdio } fails { Failed } {
@@ -118,18 +145,35 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Shim, std.sys.Std
             say("handed back")?
         } else {
             n.tx.start(native.Shim.epoch(), along)
+            n.locks = native.Shim.locks(n.s)
+            n.tx.event(native.LOCKS, 0, n.locks.to_i32(), 0)
             if n.early_id == ev.code { n.tx.motion(n.early_x, n.early_y) }
             n.since = native.Shim.now_us()
             n.dirty = true
             say("crossed out")?
         }
     } else if ev.kind == native.LEAVE {
-        if ev.code == n.id && n.captured { settle(mut n)? }
+        if ev.code == n.id && n.captured {
+            if n.tx.active { send_bye(mut n) }
+            settle(mut n)?
+        }
+    } else if ev.kind == native.KEYS_LOST {
+        // The way home by keyboard is gone too, so take it now.
+        if n.tx.active {
+            let along = n.tx.along
+            come_home(mut n, along)?
+            say("came home: the keyboard changed")?
+        }
     } else if n.tx.active {
         if ev.kind == native.SCROLL {
             n.tx.event(ev.kind, ev.code, (ev.x * 256.0).to_i32(), (ev.y * 256.0).to_i32())
-        } else if ev.kind == native.BUTTON {
-            n.tx.button(ev.code, ev.x != 0.0)
+        } else if ev.kind == native.BUTTON || ev.kind == native.KEY {
+            if n.tx.press(ev.kind, ev.code, ev.x != 0.0, ev.sent_us) {
+                let along = n.tx.along
+                come_home(mut n, along)?
+                say("came home")?
+                return
+            }
         } else {
             n.tx.event(ev.kind, ev.code, ev.x.to_i32(), ev.y.to_i32())
         }
@@ -175,6 +219,12 @@ priv fn on_packet(mut n: Node, data: [u8]) needs { native.Shim, std.sys.Stdio } 
     } else if head.kind == wire.ACK {
         if n.stats && n.tx.active && head.epoch == n.tx.epoch && head.seq == n.tx.seq { n.rtt.push(now - n.sent) }
         n.tx.on_ack(head)
+    } else if head.kind == wire.BYE {
+        if n.rx.active && head.epoch == n.rx.epoch {
+            n.rx.stop(mut n.ops)
+            inject(mut n)?
+            say("the other computer ended the crossing")?
+        }
     } else if head.kind == wire.RETURN {
         if n.tx.active && head.epoch == n.tx.epoch {
             land(mut n, head.along)?
@@ -188,11 +238,12 @@ priv fn online(n: Node, now: u64) -> bool { n.heard > 0 && now - n.heard < OFFLI
 /// Send what is due and notice silence.
 priv fn tick(mut n: Node) needs { native.Shim, std.sys.Stdio } fails { Failed } {
     let now = native.Shim.now_us()
+    if n.tx.flush(now) { n.dirty = true }
     if n.tx.active {
         let last = if n.heard > n.since { n.heard } else { n.since }
         if now - last > LOST_US {
             let along = n.tx.along
-            land(mut n, along)?
+            come_home(mut n, along)?
             say("lost the other computer")?
         } else if n.dirty || now - n.sent >= (if n.tx.pending() { RESEND_US } else { BEAT_US }) {
             n.tx.packet(n.stats || !n.dirty || now - last > QUIET_US, mut n.out)
@@ -226,10 +277,25 @@ priv fn tick(mut n: Node) needs { native.Shim, std.sys.Stdio } fails { Failed } 
 
 /// Milliseconds until `tick` has something to do.
 priv fn patience(n: Node) -> i32 {
-    if n.tx.active && n.tx.pending() { 10 } else if n.tx.active || n.rx.active { 100 } else { 500 }
+    if n.tx.held.is_some() { 1 } else if n.tx.active && n.tx.pending() { 10 } else if n.tx.active || n.rx.active { 100 } else { 500 }
 }
 
-/// Share the mouse with `peer` through `edge` until Hyprland goes away.
+/// Leave cleanly, so no key or button stays held on either computer.
+priv fn quit(mut n: Node) needs { native.Shim } fails { Failed } {
+    if n.tx.active {
+        let along = n.tx.along
+        come_home(mut n, along)?
+    }
+    if n.rx.active {
+        let (epoch, along) = (n.rx.epoch, n.returned)
+        send_head(mut n, wire.Head { kind: wire.RETURN, epoch, along })
+    }
+    n.rx.stop(mut n.ops)
+    inject(mut n)?
+    native.Shim.close(n.s)
+}
+
+/// Share the mouse and keyboard with `peer` through `edge` until Hyprland goes away or we are told to stop.
 priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shim, std.sys.Stdio } fails { Failed } {
     let s = open(edge)?
     provide { std.mem.Arena } {
@@ -238,12 +304,18 @@ priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shi
             fail Failed { why: "cannot use UDP port $PORT with $peer (is hyprvein already running?)" }
         }
     }
+    // Asked now only to turn on what key capture needs before the first crossing.
+    let _ = native.Shim.locks(s)
     let n = Node { s, edge, stats, out: std.bytes.Bytes.with_capacity(wire.MAX_PACKET) }
     let ev = native.Event {}
     let buf: [u8; 1072] = [0; 1072]
     while true {
         let got = native.Shim.wait(s, patience(n), spin)
         check(got)?
+        if got & native.QUIT != 0 {
+            quit(mut n)?
+            return
+        }
         if got & native.HAS_PACKET != 0 {
             loop {
                 let len = native.Shim.recv(s, mut buf).to_u64()
