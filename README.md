@@ -15,7 +15,7 @@ computer, shortcuts included.
 hyprvein needs x86_64 and Hyprland 0.56 or newer, and was tested with 0.57.2. Check yours with
 `hyprctl version`. Ubuntu 26.04 packages 0.53.3, which is too old. Ubuntu 26.10 packages 0.56.2.
 
-**Ubuntu 26.04 or newer.** Install the latest release. The same commands update it.
+**Ubuntu 26.10 or newer**, or 26.04 with a newer Hyprland. Install the latest release. The same commands update it.
 
 ```sh
 curl -fLO https://github.com/noahhhx/hyprvein/releases/latest/download/hyprvein_amd64.deb
@@ -33,7 +33,7 @@ inputs.hyprvein = {
 
 Then add `inputs.hyprvein.packages.x86_64-linux.default` to `environment.systemPackages`.
 
-**Nix on another system.** `nix profile install github:noahhhx/hyprvein`
+**Nix on another system**, with flakes enabled. `nix profile install github:noahhhx/hyprvein`
 
 Both computers need UDP port 4343 open: `sudo ufw allow 4343/udp` on Ubuntu, or
 `networking.firewall.allowedUDPPorts = [ 4343 ];` on NixOS. Then pair them, as shown below.

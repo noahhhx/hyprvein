@@ -4,6 +4,7 @@
 # The source tree is only read. All work happens in a temporary directory.
 # The Blood version and hash come from nix/blood.nix, so the pin lives once.
 set -euo pipefail
+umask 022 # dpkg-deb rejects stricter directory modes
 
 if [ "$#" -ne 1 ]; then
   echo "usage: $0 OUTPUT_DIR" >&2
