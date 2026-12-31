@@ -1,14 +1,16 @@
 # hyprvein
 
-Share one mouse between Hyprland computers. Push the cursor off the edge of one
-screen and it appears on the computer next to it, like a multi-monitor setup.
+Share one mouse and keyboard between Hyprland computers. Push the cursor off the
+edge of one screen and it appears on the computer next to it, like a
+multi-monitor setup. While it is there, everything you type goes to that
+computer, shortcuts included.
 
 > [!WARNING]
 > hyprvein is an early prototype with **no encryption yet**. Only use it on a network you trust.
 
 ## Goals
 
-- Move one mouse between two Linux computers running Hyprland
+- Move one mouse and keyboard between two Linux computers running Hyprland
 - Choose which screen edge leads to which computer
 - Encrypt input sent over the local network, and accept it only from paired computers
 
@@ -32,7 +34,12 @@ hyprvein share right 192.168.1.20   # on the left computer
 hyprvein share left 192.168.1.10    # on the right computer
 ```
 
-Both need UDP port 4343 open. See [docs/design.md](docs/design.md) for how it works.
+Both need UDP port 4343 open.
+
+Press **Ctrl+Super+Escape**, with either left or right Ctrl and Super, to bring
+the cursor back to the computer whose mouse and keyboard you are using.
+
+See [docs/design.md](docs/design.md) for how it works.
 
 ## Similar projects
 

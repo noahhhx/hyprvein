@@ -9,7 +9,7 @@ description: Drive hyprvein for real in two local Hyprland VMs on a private LAN,
 (192.168.77.1) and `b` is the right one (192.168.77.2). Each has one 1280x800
 screen and its own mouse. Run all commands from the repo root.
 
-hyprvein shares the mouse, without encryption or pairing. For those two features
+hyprvein shares the mouse and keyboard, without encryption or pairing. For those two features
 drive lan-mouse, an established equivalent. Never report a lan-mouse pass as a
 hyprvein pass.
 
@@ -44,6 +44,7 @@ and that each VM reaches the other. If it fails, read `console.log` and
 | `vm/lab move a 200 -50` | Move a's physical mouse, in 10 px steps. 1 count = 1 px |
 | `vm/lab click a right` | Also `press` and `release`, for drags |
 | `vm/lab scroll a 3` | Positive is down |
+| `vm/lab key a ctrl+meta_l+esc` | Tap a chord, by QEMU qcode. Also `keydown` and `keyup`, for holding |
 | `vm/lab cursor` | Print both cursor positions |
 | `vm/lab shot b out.png` | Screenshot, cursor included |
 | `vm/lab copy a ./hyprvein bin/hyprvein` | Copy a host file into the VM's home |
@@ -72,7 +73,7 @@ vm/lab start a hv stdbuf -oL bin/hyprvein share right 192.168.77.2
 ```
 
 Both log `connected` within about a second. Crossings log `crossed out`,
-`crossed in`, `handed back` and `came back`. Add `stats` on `a` for round trips.
+`crossed in`, `handed back`, `came back` and `came home` (the hotkey). Add `stats` on `a` for round trips.
 For packet loss: `vm/lab ssh a sudo tc qdisc add dev eth1 root netem loss 30%`.
 
 ### Prove the lab itself
