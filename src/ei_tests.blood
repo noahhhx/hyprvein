@@ -166,6 +166,8 @@ test "a ping is answered, and a seat is bound to what hyprvein captures" {
     m(mut s, CONN, 3, [.L(0xff00_0000_0000_0099), .U(1)])
     assert g.feed(s, 1) == Step.More
     let tx = sent(g.tx)
+    // libei syncs on its first id once connected.
+    assert tx.contains(Sent { id: CONN, opcode: 0, words: [1, 0, 1] })
     // Pointer, button, scroll and keyboard; not the absolute pointer the seat also has.
     assert tx[tx.len() - 2] == Sent { id: SEAT, opcode: 1, words: [2 | 16 | 32 | 64, 0] }
     assert tx[tx.len() - 1] == Sent { id: 0xff00_0000_0000_0099, opcode: 0, words: [0, 0] }

@@ -301,7 +301,11 @@ priv fn Receiver.handle(mut r: Receiver, id: u64, opcode: u32, data: [u8], move 
         .Connection => r.on_connection(opcode, data, c, mut tx),
         .Seat => r.on_seat(obj.of, opcode, data, c, now, mut q, mut tx),
         .Device => r.on_device(obj.of, opcode, data, c, now, mut q, mut tx),
-        .Callback | .Pingpong => .More,
+        .Callback => {
+            r.unregister(id)
+            .More
+        },
+        .Pingpong => .More,
         _ => r.on_input(obj, opcode, data, c, now, mut q),
     }
 }
@@ -351,6 +355,13 @@ priv fn Receiver.on_handshake(mut r: Receiver, opcode: u32, data: [u8], move c: 
         if !r.register(id, .Connection, version, 0) { return .Dead }
         r.connection = id
         r.connected = true
+        // As libei does: a sync straight away, on the first id we make.
+        let callback = r.versions[Iface.Callback.index()]
+        if !r.register(1, .Callback, callback, 0) { return .Dead }
+        let at = begin(mut tx, id, 0)
+        tx.push_u64_le(1)
+        tx.push_u32_le(callback)
+        finish(mut tx, at)
     }
     .More
 }
