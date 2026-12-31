@@ -10,11 +10,12 @@ Package {
             c_sources: [
                 "csrc/shim.c"
                 "csrc/protocol/hyprland-input-capture-v1.c"
+                "csrc/protocol/virtual-keyboard-unstable-v1.c"
                 "csrc/protocol/wlr-virtual-pointer-unstable-v1.c"
             ]
             include_dirs: ["csrc"]
             c_flags: ["-O2"]
-            libs: ["wayland-client", "ei"]
+            libs: ["wayland-client", "ei", "xkbcommon"]
         }
     }
 }

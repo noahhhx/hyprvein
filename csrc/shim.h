@@ -11,6 +11,8 @@ enum hv_kind {
     HV_BUTTON = 6,      // code: evdev button; x: 1 pressed, 0 released
     HV_SCROLL = 7,      // x, y: delta; code: 1 for a wheel
     HV_SCROLL_STOP = 8, // x, y: 1 for each axis that stopped
+    HV_KEY = 9,         // code: evdev key; x: 1 pressed, 0 released
+    HV_KEYS_LOST = 11,  // Hyprland replaced the keyboard mid-capture: no more keys until the next one
 };
 
 struct hv_event {
