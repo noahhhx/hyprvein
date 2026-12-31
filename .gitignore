@@ -1,0 +1,13 @@
+# Local planning notes
+/notes/
+
+# Blood
+.blood/
+.blood-db/
+target/
+*.o
+*.a
+*.so
+
+.env
+.env.*
