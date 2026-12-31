@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Build hyprvein_amd64.deb inside Ubuntu 26.04 (or newer).
-# Usage: packaging/build-deb OUTPUT_DIR
+# Build the release files inside Ubuntu 26.04 (or newer): the plain binary, and the same
+# binary as a .deb.
+# Usage: packaging/build OUTPUT_DIR
 # The source tree is only read. All work happens in a temporary directory.
 # The Blood version and hash come from nix/blood.nix, so the pin lives once.
 set -euo pipefail
@@ -86,4 +87,5 @@ Description: Share one mouse and keyboard between Hyprland computers
 CONTROL
 
 dpkg-deb --root-owner-group --build "$pkg" "$out/hyprvein_amd64.deb"
-echo "built $out/hyprvein_amd64.deb"
+install -m755 "$work/hyprvein" "$out/hyprvein-linux-x86_64"
+echo "built hyprvein_amd64.deb and hyprvein-linux-x86_64 in $out"
