@@ -1,0 +1,106 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Build and test
+        run: nix flake check -L
+      - name: Run the built binary
+        run: |
+          nix build -L
+          status=0
+          output=$(./result/bin/hyprvein 2>&1) || status=$?
+          echo "$output"
+          test "$status" -eq 1
+          grep -q '^usage: hyprvein pair PEER_IP' <<<"$output"
+
+  deb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the .deb
+        run: packaging/build-deb "$GITHUB_WORKSPACE/dist"
+      - name: Show the package
+        run: |
+          dpkg-deb -I dist/hyprvein_amd64.deb
+          dpkg-deb -c dist/hyprvein_amd64.deb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb
+          path: dist/hyprvein_amd64.deb
+          if-no-files-found: error
+
+  install:
+    needs: deb
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: ubuntu:26.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb
+          path: dist
+      - name: Install the .deb
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq "$GITHUB_WORKSPACE/dist/hyprvein_amd64.deb"
+      - name: Run it
+        run: |
+          status=0
+          output=$(hyprvein 2>&1) || status=$?
+          echo "$output"
+          test "$status" -eq 1
+          grep -q '^usage: hyprvein pair PEER_IP' <<<"$output"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [nix, deb, install]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag matches the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -nE 's/^ *version: *"([^"]+)".*/\1/p' package.blood | head -n1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "tag $TAG does not match version v$version in package.blood" >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: deb
+          path: dist
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd dist
+          sha256sum hyprvein_amd64.deb > SHA256SUMS
+          gh release create "$TAG" hyprvein_amd64.deb SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes
