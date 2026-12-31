@@ -5,7 +5,7 @@
 ///
 ///   1  `-> e, es, ss` of a Noise KK handshake, whose payload is the sender's wall clock in
 ///      nanoseconds, u64 little-endian (57 bytes)
-///   2  `<- e, ee, se` (48 bytes)
+///   2  `<- e, ee, se` (49 bytes)
 ///   3  counter u64 little-endian, then ChaCha20-Poly1305 of one `wire` packet
 ///
 /// The computer with the lower static public key starts handshakes. Whoever hears a message 1
