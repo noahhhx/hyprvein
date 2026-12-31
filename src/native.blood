@@ -583,14 +583,15 @@ priv fn Session.start(mut s: Session) -> bool needs { Os, std.sys.Clock, std.sys
     s.ei = s.eis
     s.eis = -1
     // The server should have sent its handshake already; if not, `wait` reads it.
-    s.ei_service(now_us())
+    s.ei_service()
     true
 }
 
 // EI.
 
-/// Read what EI sent and handle it: captured input, and the barrier for each new pointer device.
-priv fn Session.ei_service(mut s: Session, now: u64) needs { Os, std.sys.Clock, std.sys.Stdio } {
+/// Read what EI sent and handle it: captured input, stamped when it was read, and the barrier for
+/// each new pointer device.
+priv fn Session.ei_service(mut s: Session) needs { Os, std.sys.Clock, std.sys.Stdio } {
     while !s.receiver.dead {
         if s.ei_at == s.ei_end {
             s.ei_at = 0
@@ -617,7 +618,7 @@ priv fn Session.ei_service(mut s: Session, now: u64) needs { Os, std.sys.Clock, 
             break
         }
         s.ei_end += n.to_u64()
-        s.ei_dispatch(now)
+        s.ei_dispatch(now_us())
         if n.to_u64() < room { break }
     }
     s.ei_flush()
@@ -827,13 +828,12 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
             if left == 0 { return 0 }
             continue
         }
-        let at = now_us()
         if p.items[1].revents != 0 {
             let got = s.wl_read()
             if got == 0 || got == -2 { return -1 }
-            if !s.wl_dispatch(at) { return -1 }
+            if !s.wl_dispatch(now_us()) { return -1 }
         }
-        if p.items[0].revents != 0 { s.ei_service(at) }
+        if p.items[0].revents != 0 { s.ei_service() }
         if s.q.full { s.dead = true }
         if s.dead { return -1 }
         let ready = (if s.q.is_empty() { 0 } else { HAS_INPUT }) | (if p.items[2].revents != 0 { HAS_PACKET } else { 0 }) | (if p.items[3].revents != 0 { QUIT } else { 0 })
