@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+# Build hyprvein_amd64.deb inside Ubuntu 26.04 (or newer).
+# Usage: packaging/build-deb OUTPUT_DIR
+# The source tree is only read. All work happens in a temporary directory.
+# The Blood version and hash come from nix/blood.nix, so the pin lives once.
+set -euo pipefail
+
+if [ "$#" -ne 1 ]; then
+  echo "usage: $0 OUTPUT_DIR" >&2
+  exit 2
+fi
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+
+packages=(ca-certificates curl clang lld dpkg-dev libei-dev libxkbcommon-dev libwayland-dev)
+if [ "$(id -u)" -eq 0 ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends "${packages[@]}"
+fi
+
+blood_version=$(sed -nE 's/^ *version = "([^"]+)";.*/\1/p' "$root/nix/blood.nix" | head -n1)
+blood_sri=$(sed -nE 's/^ *hash = "sha256-([^"]+)";.*/\1/p' "$root/nix/blood.nix" | head -n1)
+version=$(sed -nE 's/^ *version: *"([^"]+)".*/\1/p' "$root/package.blood" | head -n1)
+if [ -z "$blood_version" ] || [ -z "$blood_sri" ] || [ -z "$version" ]; then
+  echo "could not read the versions or the hash" >&2
+  exit 1
+fi
+want_sha=$(printf '%s' "$blood_sri" | base64 -d | od -An -tx1 | tr -d ' \n')
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/download" "$work/blood" "$work/src" "$work/home" "$work/pkg"
+
+# Download and verify before extracting anything.
+tarball="blood-$blood_version-linux-x86_64.tar.gz"
+curl -fsSL --retry 3 -o "$work/download/$tarball" \
+  "https://github.com/anomalyco/blood/releases/download/v$blood_version/$tarball"
+got_sha=$(sha256sum "$work/download/$tarball" | cut -d' ' -f1)
+if [ "$got_sha" != "$want_sha" ]; then
+  echo "Blood download hash mismatch: want $want_sha, got $got_sha" >&2
+  exit 1
+fi
+tar -xzf "$work/download/$tarball" -C "$work/blood"
+
+# Build from a copy so the source tree can be read-only.
+cp -r "$root/package.blood" "$root/src" "$root/csrc" "$root/LICENSE" "$work/src/"
+export HOME="$work/home" PATH="$work/blood:$PATH" BLOOD_CPU=generic BLOOD_TOOLCHAIN_AUTO=0
+cd "$work/src"
+blood build -o "$work/hyprvein"
+blood check
+blood lint
+blood test
+strip --strip-unneeded "$work/hyprvein"
+
+# Let dpkg work out the runtime libraries.
+mkdir "$work/shlibs" && cd "$work/shlibs"
+mkdir debian
+printf 'Source: hyprvein\n\nPackage: hyprvein\nArchitecture: amd64\n' > debian/control
+depends=$(dpkg-shlibdeps -O -e "$work/hyprvein" | sed -n 's/^shlibs:Depends=//p')
+if [ -z "$depends" ]; then
+  echo "dpkg-shlibdeps found no dependencies" >&2
+  exit 1
+fi
+
+pkg="$work/pkg"
+install -Dm755 "$work/hyprvein" "$pkg/usr/bin/hyprvein"
+install -Dm644 "$work/src/LICENSE" "$pkg/usr/share/doc/hyprvein/copyright"
+mkdir "$pkg/DEBIAN"
+size=$(du -sk "$pkg/usr" | cut -f1)
+cat > "$pkg/DEBIAN/control" <<CONTROL
+Package: hyprvein
+Version: $version
+Architecture: amd64
+Maintainer: noahhhx <noahhhx@users.noreply.github.com>
+Installed-Size: $size
+Depends: $depends
+Section: utils
+Priority: optional
+Homepage: https://github.com/noahhhx/hyprvein
+Description: Share one mouse and keyboard between Hyprland computers
+ Push the cursor off the edge of one screen and it appears on the next
+ computer. Input is encrypted and accepted only from paired computers.
+CONTROL
+
+dpkg-deb --root-owner-group --build "$pkg" "$out/hyprvein_amd64.deb"
+echo "built $out/hyprvein_amd64.deb"
