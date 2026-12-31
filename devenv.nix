@@ -3,7 +3,11 @@ let
   blood = pkgs.callPackage ./nix/blood.nix { };
 in
 {
-  packages = [ blood ];
+  packages = [
+    blood
+    pkgs.libei
+    pkgs.wayland
+  ];
 
   files = {
     # Blood's own agent skill, from the same release as the compiler.
