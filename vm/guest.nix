@@ -4,13 +4,15 @@ let
     hl.monitor({ output = "", mode = "preferred", position = "0x0", scale = 1 })
     hl.config({
         -- Flat and unscaled: one mouse count is one pixel.
-        input = { sensitivity = 0, accel_profile = "flat" },
+        input = { sensitivity = 0, accel_profile = "flat", numlock_by_default = true },
         -- Draw the cursor into the frame so screenshots contain it.
         cursor = { no_hardware_cursors = 1, inactive_timeout = 0 },
         animations = { enabled = false },
         misc = { disable_hyprland_logo = true, disable_splash_rendering = true },
         ecosystem = { no_update_news = true, no_donation_nag = true },
     })
+    -- Harmless, and leaves a line to count: shows which computer's shortcut ran.
+    hl.bind("SUPER + T", hl.dsp.exec_cmd("echo bind >> /tmp/bind"))
   '';
 
   # Run a command inside the Hyprland session from an SSH login.

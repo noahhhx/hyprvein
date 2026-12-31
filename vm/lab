@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Two Hyprland VMs on a private LAN, with a mouse you can push around.
 
-Motion, clicks and scrolling enter through QEMU's emulated mouse, so the guest
-sees them as hardware input. Set LAB_NAME to run a second, independent lab.
+Motion, clicks, scrolling and keys enter through QEMU's emulated mouse and
+keyboard, so the guest sees them as hardware input. Set LAB_NAME to run a second, independent lab.
 """
 
 import argparse
@@ -78,6 +78,10 @@ def rel(axis, value):
 
 def button(name, down):
     return {"type": "btn", "data": {"button": name, "down": down}}
+
+
+def key(name, down):
+    return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": name}}}
 
 
 def ssh_command(node):
@@ -291,6 +295,18 @@ def cmd_button(args):
     qmp(args.node, *commands)
 
 
+def cmd_key(args):
+    """Press a chord's keys in order, then let go in reverse, like a person."""
+    names = args.chord.split("+")
+    holds = [] if args.action == "keyup" else names
+    lets_go = [] if args.action == "keydown" else names[::-1]
+    commands = []
+    for down, order in ((True, holds), (False, lets_go)):
+        for name in order:
+            commands += [input_events(key(name, down)), 0.02]
+    qmp(args.node, *commands)
+
+
 def cmd_scroll(args):
     name = "wheel-down" if args.notches > 0 else "wheel-up"
     commands = []
@@ -351,6 +367,14 @@ def main():
         command.set_defaults(action=name)
         command.add_argument("button", nargs="?", default="left",
                              choices=("left", "middle", "right"))  # fmt: skip
+    for name, text in (
+        ("key", "tap a chord such as ctrl+meta_l+esc (QEMU qcodes)"),
+        ("keydown", "hold a chord down"),
+        ("keyup", "let a chord go"),
+    ):
+        command = add(name, cmd_key, text)
+        command.set_defaults(action=name)
+        command.add_argument("chord")
     scroll = add("scroll", cmd_scroll, "scroll; positive is down")
     scroll.add_argument("notches", type=int)
     where = add("cursor", cmd_cursor, "print cursor positions", node=False)
