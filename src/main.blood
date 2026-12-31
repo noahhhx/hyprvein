@@ -6,9 +6,11 @@ pub struct Failed { why: str }
 pub const PORT: u16 = 4343
 
 priv const USAGE: str = """
-    usage: hyprvein share EDGE PEER_IP [spin] [stats]
+    usage: hyprvein pair PEER_IP
+           hyprvein share EDGE PEER_IP [spin] [stats]
            hyprvein bench N [spin]
 
+    pair   run it on both computers, each naming the other. Each shows a code: answer y if they match.
     share  pushing the cursor through EDGE (left, right, top or bottom) moves it to PEER_IP.
            The keyboard follows the cursor. Ctrl+Super+Escape brings the cursor back.
            Input is NOT encrypted yet: only use it on a network you trust.
@@ -86,9 +88,11 @@ priv fn bench(n: u64, spin: bool) needs { native.Shim, std.sys.Stdio } fails { F
     report("full loop          ", mut total)?
 }
 
-priv fn run(args: Vec<str>) needs { native.Shim, std.sys.Stdio } fails { Failed, BadEdge } {
+priv fn run(args: Vec<str>) needs { native.Shim, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Env } fails { Failed, BadEdge } {
     let spin = args.contains("spin")
-    if args.len() >= 3 && args[0] == "share" {
+    if args.len() == 2 && args[0] == "pair" {
+        pair(args[1])?
+    } else if args.len() >= 3 && args[0] == "share" {
         share(Edge.parse(args[1])?, args[2], spin, args.contains("stats"))?
     } else if args.len() >= 2 && args[0] == "bench" {
         bench(number(args[1])?, spin)?
@@ -97,7 +101,7 @@ priv fn run(args: Vec<str>) needs { native.Shim, std.sys.Stdio } fails { Failed,
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } {
     provide { native.Shim } {
         try {
             run(std.os.args())?

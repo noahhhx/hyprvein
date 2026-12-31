@@ -1,0 +1,221 @@
+namespace hyprvein.keys
+
+priv const PUB_A: str = "31e0303fd6418d2f8c0e78b91f22e8caed0fbe48656dcf4767e4834f701b8f62"
+priv const PUB_B: str = "6bc3822a2aa7f4e6981d6538692b3cdf3e6df9eea6ed269eb41d93c22757b75a"
+
+priv fn ip(s: str) -> std.sys.Ipv4Addr {
+    std.sys.Ipv4Addr.parse(s) ?? std.sys.Ipv4Addr.UNSPECIFIED
+}
+
+priv fn pub_of(s: str) -> [u8; 32] {
+    parse_key(s) ?? [0; 32]
+}
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) ?? ()
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(path) ?? "<unreadable>"
+}
+
+/// Let go, as `chmod` would. Real files only, since the in-memory filesystem has no modes.
+priv fn chmod(mode: str, path: str) needs { std.sys.Process } {
+    let c = std.sys.command("chmod")
+    c.args.push(mode.clone())
+    c.args.push(path.clone())
+    let r: Option<std.sys.Output> = try std.sys.Process.run(c)
+    assert r.is_some()
+}
+
+priv fn why(r: Result<[u8; 32], Problem>) -> str {
+    match r {
+        .Err(p) => p.why.clone()
+        .Ok(_) => ""
+    }
+}
+
+test "the files live under XDG_STATE_HOME when it is absolute, else under HOME" {
+    provide { std.sys.Host } {
+        assert dir(.Some("/s"), .Some("/home/me"))? == "/s/hyprvein"
+        assert dir(.None, .Some("/home/me"))? == "/home/me/.local/state/hyprvein"
+        assert dir(.Some(""), .Some("/home/me"))? == "/home/me/.local/state/hyprvein"
+        assert dir(.Some("relative"), .Some("/home/me"))? == "/home/me/.local/state/hyprvein"
+        assert (try dir(.None, .None)).is_err()
+        assert (try dir(.Some("x"), .Some(""))).is_err()
+    }
+}
+
+test "the directory is made private, nested, and left alone when it is there" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("a/b/hyprvein")?
+        ensure_dir(d)?
+        assert std.sys.Fs.stat(d)?.mode & 0o777 == 0o700
+        ensure_dir(d)?
+        write(std.path.join(d, "x"), "kept")
+        ensure_dir(d)?
+        assert read(std.path.join(d, "x")) == "kept"
+        // Others who can change it could swap our files.
+        chmod("770", d)
+        assert (try ensure_dir(d)).is_err()
+        chmod("750", d)
+        ensure_dir(d)?
+        // A file where the directory should be.
+        let f = t.join("file")?
+        write(f, "x")
+        assert (try ensure_dir(f)).is_err()
+    }
+}
+
+test "the key is made once, kept, and readable only by us" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("s")?
+        ensure_dir(d)?
+        assert why(try private_key(d)).contains("hyprvein pair")
+        let k = private_key_or_new(d)?
+        assert private_key(d)? == k
+        assert private_key_or_new(d)? == k
+        assert std.sys.Fs.stat(std.path.join(d, "key"))?.mode & 0o777 == 0o600
+        assert read(std.path.join(d, "key")).len() == 65
+        assert k != [0; 32]
+        // A second computer gets a different key.
+        let e = t.join("t")?
+        ensure_dir(e)?
+        assert private_key_or_new(e)? != k
+    }
+}
+
+test "a malformed key is an error that names the file, and is never replaced" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("s")?
+        ensure_dir(d)?
+        let path = std.path.join(d, "key")
+        let good = "31e0303fd6418d2f8c0e78b91f22e8caed0fbe48656dcf4767e4834f701b8f62"
+        let bad = ["", "\n", "abcd\n", "zz${good[2..]}\n", "${good}00\n", "${good[0..63]}\n", "0x${good[2..]}\n", "${good} ${good}\n"]
+        for b in bad {
+            write(path, b)
+            assert why(try private_key(d)).contains(path)
+            assert why(try private_key_or_new(d)).contains(path)
+            assert read(path) == b
+        }
+        // Fine again, with or without the line end, in either case.
+        write(path, good)
+        assert private_key(d)?[0] == 0x31
+        write(path, "${good.clone()}\n")
+        assert private_key(d)?[0] == 0x31
+        // Not a file at all.
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.make_dir_all(path)?
+        assert why(try private_key(d)).contains(path)
+    }
+}
+
+test "a key others can read is refused" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("s")?
+        ensure_dir(d)?
+        let k = private_key_or_new(d)?
+        let path = std.path.join(d, "key")
+        for mode in ["640", "604", "644", "660", "666", "770"] {
+            chmod(mode, path)
+            assert why(try private_key(d)).contains("chmod 600")
+            assert why(try private_key_or_new(d)).contains(path)
+        }
+        chmod("400", path)
+        assert private_key(d)? == k
+        chmod("600", path)
+        assert private_key(d)? == k
+    }
+}
+
+test "pairing again replaces a peer's line and keeps the others" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("s")?
+        ensure_dir(d)?
+        assert peer_key(d, ip("10.0.0.2"))?.is_none()
+        save_peer(d, ip("10.0.0.2"), pub_of(PUB_A))?
+        save_peer(d, ip("10.0.0.3"), pub_of(PUB_B))?
+        assert peer_key(d, ip("10.0.0.2"))? == Option.Some(pub_of(PUB_A))
+        assert peer_key(d, ip("10.0.0.3"))? == Option.Some(pub_of(PUB_B))
+        assert peer_key(d, ip("10.0.0.4"))?.is_none()
+        save_peer(d, ip("10.0.0.2"), pub_of(PUB_B))?
+        assert peer_key(d, ip("10.0.0.2"))? == Option.Some(pub_of(PUB_B))
+        assert read(std.path.join(d, "peers")) == "10.0.0.2 ${PUB_B}\n10.0.0.3 ${PUB_B}\n"
+        assert std.sys.Fs.stat(std.path.join(d, "peers"))?.mode & 0o777 == 0o600
+    }
+}
+
+test "peers are matched by address, not by how it was written" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("s")?
+        ensure_dir(d)?
+        write(std.path.join(d, "peers"), "192.168.1.20 ${PUB_A}\n\n  10.0.0.7   ${PUB_B}  \n")
+        assert peer_key(d, ip("192.168.1.20"))? == Option.Some(pub_of(PUB_A))
+        assert peer_key(d, ip("10.0.0.7"))? == Option.Some(pub_of(PUB_B))
+        // The loopback address is another computer, whatever the text.
+        assert peer_key(d, ip("127.0.0.1"))?.is_none()
+        assert (try std.sys.Ipv4Addr.parse("010.0.0.7")).is_err()
+    }
+}
+
+test "a malformed peers file is an error that names the file, and is never overwritten" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("s")?
+        ensure_dir(d)?
+        let path = std.path.join(d, "peers")
+        let good = "10.0.0.2 ${PUB_A}\n"
+        let bad = [
+            "10.0.0.2\n"
+            "10.0.0.2 ${PUB_A} extra\n"
+            "10.0.0.2 ${PUB_A[2..]}\n"
+            "10.0.0.2 zz${PUB_A[2..]}\n"
+            "10.0.0.256 ${PUB_A}\n"
+            "010.0.0.2 ${PUB_A}\n"
+            "hostname ${PUB_A}\n"
+            "${PUB_A} 10.0.0.2\n"
+            "${good}10.0.0.2 ${PUB_B}\n"
+            "${good}garbage\n"
+        ]
+        for b in bad {
+            write(path, b)
+            let e = try peer_key(d, ip("10.0.0.2"))
+            assert e.is_err()
+            assert (try save_peer(d, ip("10.0.0.9"), pub_of(PUB_B))).is_err()
+            assert read(path) == b
+        }
+        write(path, "10.0.0.2\n")
+        assert (try peer_key(d, ip("10.0.0.2"))) is .Err(Problem { why }) && why.contains(path)
+    }
+}
+
+test "a peers file that others can change is refused" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("s")?
+        ensure_dir(d)?
+        save_peer(d, ip("10.0.0.2"), pub_of(PUB_A))?
+        let path = std.path.join(d, "peers")
+        for mode in ["620", "602", "666"] {
+            chmod(mode, path)
+            assert (try peer_key(d, ip("10.0.0.2"))).is_err()
+            assert (try save_peer(d, ip("10.0.0.3"), pub_of(PUB_B))).is_err()
+        }
+        chmod("644", path)
+        assert peer_key(d, ip("10.0.0.2"))? == Option.Some(pub_of(PUB_A))
+    }
+}

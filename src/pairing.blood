@@ -1,0 +1,139 @@
+/// One run of `hyprvein pair`, as pure state: two people check that a six-digit code matches on
+/// both screens, and that proves each computer is talking to the other and nobody between.
+///
+/// Six digits are only safe with a commitment. Each side first sends `commit`, a hash of its
+/// public key and a random nonce, and reveals them only once it holds the other's commit. The
+/// code hashes both revealed pairs, so a computer in the middle must choose its keys before it
+/// can see ours, and then matches the codes with one chance in a million.
+///
+/// Packet, 98 bytes, resent every 100 ms until the run is over:
+///   0 type 4 | 1 flags | 2 commit 32 | 34 public key 32 | 66 nonce 32
+/// Flag 1: the reveal (key and nonce) is there. Flag 2: I have your reveal. Zeros where it is not.
+namespace hyprvein.pairing
+
+pub const TYPE: u8 = 4
+pub const SIZE: u64 = 98
+priv const REVEAL: u8 = 1
+priv const HAVE_YOURS: u8 = 2
+priv const COMMIT_LABEL: str = "hyprvein pair commit 1"
+priv const CODE_LABEL: str = "hyprvein pair code 1"
+priv const REFLECTED: str = "got our own packet back: is that address this computer? Start again on both"
+priv const CHANGED: str = "the other side changed its commitment: someone may be interfering. Start again on both"
+priv const BAD_REVEAL: str = "the other side's key does not match its commitment: someone may be interfering. Start again on both"
+
+/// The run cannot be trusted, in words fit to show.
+pub struct Aborted { why: str }
+
+/// The other computer's key and nonce, which hash to the commit it first sent.
+@derive(Copy)
+struct Reveal {
+    key: [u8; 32]
+    nonce: [u8; 32]
+}
+
+pub struct Pairing {
+    /// Our public key, and the nonce that goes with it.
+    me: [u8; 32]
+    nonce: [u8; 32]
+    commit: [u8; 32]
+    /// The first commit received, kept for good: any other later is an attack.
+    locked: Option<[u8; 32]>
+    theirs: Option<Reveal> = .None
+    /// The other computer says it has our reveal.
+    acked: bool = false
+}
+
+priv fn commit_of(key: [u8; 32], nonce: [u8; 32]) -> [u8; 32] {
+    let b = std.bytes.Bytes.new()
+    b.push_str(COMMIT_LABEL)
+    b.push_bytes(key)
+    b.push_bytes(nonce)
+    std.crypto.sha256(b)
+}
+
+/// Start a run for public key `me`, with `nonce` fresh and random.
+pub fn Pairing.new(me: [u8; 32], nonce: [u8; 32]) -> Pairing {
+    Pairing { me, nonce, commit: commit_of(me, nonce), locked: .None }
+}
+
+/// Our packet for the other computer, replacing `out`: just the commit until theirs has arrived.
+pub fn Pairing.packet(p: Pairing, mut out: std.bytes.Bytes) {
+    out.clear()
+    let reveal = p.locked.is_some()
+    let have = p.theirs.is_some()
+    out.push_byte(TYPE)
+    out.push_byte((if reveal { REVEAL } else { 0 }) | (if have { HAVE_YOURS } else { 0 }))
+    out.push_bytes(p.commit)
+    if reveal {
+        out.push_bytes(p.me)
+        out.push_bytes(p.nonce)
+    } else {
+        out.resize(SIZE, 0)
+    }
+}
+
+/// The first 32 bytes of `d`, as a key.
+pub fn key_of(d: [u8]) -> [u8; 32] requires d.len() >= 32 {
+    let k: [u8; 32] = [0; 32]
+    for i in 0..32 { k[i] = d[i] }
+    k
+}
+
+priv fn take(d: [u8], at: u64) -> [u8; 32] requires d.len() >= at + 32 { key_of(d[at..at + 32]) }
+
+/// Take in a datagram. Anything that is not a packet of ours is ignored; a packet that shows
+/// someone is tampering fails, and the run must start again on both computers.
+pub fn Pairing.receive(mut p: Pairing, data: [u8]) fails { Aborted } {
+    if data.len() != SIZE || data[0] != TYPE { return }
+    let flags = data[1]
+    let commit = take(data, 2)
+    // Our own packet coming back, or a copy of it.
+    if std.crypto.ct_eq(commit, p.commit) { fail Aborted { why: REFLECTED } }
+    if p.locked is .Some(first) {
+        if !std.crypto.ct_eq(first, commit) { fail Aborted { why: CHANGED } }
+    } else {
+        p.locked = .Some(commit)
+    }
+    if flags & REVEAL != 0 {
+        let (key, nonce) = (take(data, 34), take(data, 66))
+        if std.crypto.ct_eq(key, p.me) { fail Aborted { why: REFLECTED } }
+        if !std.crypto.ct_eq(commit_of(key, nonce), commit) { fail Aborted { why: BAD_REVEAL } }
+        if p.theirs.is_none() { p.theirs = .Some(Reveal { key, nonce }) }
+    }
+    if flags & HAVE_YOURS != 0 { p.acked = true }
+}
+
+/// We hold their reveal and they hold ours: nothing more is needed from either.
+pub fn Pairing.done(p: Pairing) -> bool { p.theirs.is_some() && p.acked }
+
+/// The other computer's public key, once it has proved the commit it first sent.
+pub fn Pairing.peer(p: Pairing) -> Option<[u8; 32]> {
+    if p.theirs is .Some(t) { .Some(t.key) } else { .None }
+}
+
+/// The six digits both people should see, once the reveals are in.
+pub fn Pairing.code(p: Pairing) -> Option<u32> {
+    let .Some(t) = p.theirs else { return .None }
+    let mine = std.bytes.cmp(p.me, t.key) == std.Ordering.Less
+    let b = std.bytes.Bytes.new()
+    b.push_str(CODE_LABEL)
+    if mine {
+        b.push_bytes(p.me)
+        b.push_bytes(p.nonce)
+        b.push_bytes(t.key)
+        b.push_bytes(t.nonce)
+    } else {
+        b.push_bytes(t.key)
+        b.push_bytes(t.nonce)
+        b.push_bytes(p.me)
+        b.push_bytes(p.nonce)
+    }
+    let h = std.crypto.sha256(b)
+    .Some((std.bytes.load_u64_be(h, 0) % 1_000_000).to_u32())
+}
+
+/// `123 456`, padded with zeros.
+pub fn show(code: u32) -> str {
+    let (hi, lo) = (code / 1000, code % 1000)
+    "${hi / 100}${hi / 10 % 10}${hi % 10} ${lo / 100}${lo / 10 % 10}${lo % 10}"
+}

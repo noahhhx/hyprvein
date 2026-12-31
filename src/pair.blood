@@ -1,0 +1,99 @@
+/// `hyprvein pair PEER_IP`: the command loop around `pairing.Pairing`.
+namespace hyprvein
+
+/// Say it again this often until the other computer has heard.
+priv const RESEND_NS: u64 = 100_000_000
+/// Once both sides are done, keep sending this long, so a lost last packet doesn't strand the other.
+priv const LINGER_NS: u64 = 500_000_000
+/// Linux's EMSGSIZE: a datagram too big for the buffer, so not one of ours.
+priv const EMSGSIZE: i32 = 90
+
+/// A socket error that only means the other side isn't there yet, or sent junk.
+priv fn transient(kind: std.sys.IoKind) -> bool {
+    if kind is .WouldBlock { return true }
+    if kind is .Other { code } { return code == std.os.ECONNREFUSED || code == EMSGSIZE }
+    false
+}
+
+priv fn net(e: std.sys.IoError, what: str) -> Failed {
+    Failed { why: "$what: ${e.path} (${e.kind.message()})" }
+}
+
+/// The datagram waiting on `fd` into `buf`, if there is one.
+priv fn next_datagram(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Net } fails { Failed } {
+    buf.clear()
+    std.sys.Net.recv_from(fd, mut buf, 2048) catch {
+        std.sys.IoError { path, kind } => {
+            if transient(kind) { return false }
+            fail net(std.sys.IoError { path, kind }, "cannot receive")
+        }
+    }
+    true
+}
+
+/// The first line of standard input, or `.None` at the end of it.
+priv fn read_line() -> Option<str> needs { std.sys.Stdio } fails { Failed } {
+    let text = std.bytes.Bytes.new()
+    loop {
+        let got = std.sys.Stdio.read_in(mut text) catch { _ => fail Failed { why: "cannot read the answer" } }
+        let lf = std.bytes.find(text, 0, text.len(), b"\n")
+        if lf < text.len() { return .Some(text.to_str_range(0, lf) ?? "") }
+        if got == 0 { return .None }
+    }
+}
+
+/// Show `code`, then ask whether the other screen says the same.
+priv fn confirm(peer: str, code: u32) -> bool needs { std.sys.Stdio } fails { Failed } {
+    say("code: ${pairing.show(code)}")?
+    std.sys.Stdio.write_out("Does $peer show the same code? Type y to pair: ") catch { _ => fail Failed { why: "cannot write output" } }
+    let .Some(line) = read_line()? else { return false }
+    let answer = line.trim()
+    answer == "y" || answer == "yes"
+}
+
+/// Pair with the computer at `peer`: run this on both, check the codes match, and answer `y`.
+priv fn pair(peer: str) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
+    let ip = std.sys.Ipv4Addr.parse(peer) catch { _ => fail Failed { why: "bad address: $peer (use four numbers, like 192.168.1.20)" } }
+    let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
+    keys.ensure_dir(place) catch { keys.Problem { why } => fail Failed { why } }
+    let secret = keys.private_key_or_new(place) catch { keys.Problem { why } => fail Failed { why } }
+    let nonce = std.sys.Random.bytes(32) catch { _ => fail Failed { why: "cannot get random bytes" } }
+    let run = pairing.Pairing.new(std.crypto.x25519_public(secret), pairing.key_of(nonce))
+
+    let fd = std.sys.Net.socket(.V4, .Datagram) catch { e => fail net(e, "cannot open a socket") }
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.bind(fd, .V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: PORT }) catch {
+        _ => fail Failed { why: "cannot use UDP port $PORT (is hyprvein already running?)" }
+    }
+    std.sys.Net.connect_fd(fd, .V4 { ip, port: PORT }) catch { e => fail net(e, "cannot reach") }
+    std.sys.Net.set_nonblocking(fd, true) catch { e => fail net(e, "cannot set up the socket") }
+
+    let before = keys.peer_key(place, ip) catch { keys.Problem { why } => fail Failed { why } }
+    if before.is_some() {
+        say("already paired with ${ip.text()}: this replaces the old pairing once you answer y")?
+    }
+    say("pairing with ${ip.text()}: now run \"hyprvein pair\" on the other computer, with this one's address")?
+    let (out, buf) = (std.bytes.Bytes.new(), std.bytes.Bytes.with_capacity(2048))
+    let next: u64 = 0
+    let finished: Option<u64> = .None
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= next {
+            run.packet(mut out)
+            // Nobody listening yet is not a failure: the other side may still be starting.
+            std.sys.Net.send(fd, out) catch { std.sys.IoError { path, kind } => if !transient(kind) { fail net(std.sys.IoError { path, kind }, "cannot send") } }
+            next = now + RESEND_NS
+        }
+        while next_datagram(fd, mut buf)? {
+            run.receive(buf) catch { pairing.Aborted { why } => fail Failed { why } }
+        }
+        if run.done() && finished.is_none() { finished = .Some(now) }
+        if finished is .Some(t) && now - t >= LINGER_NS { break }
+        std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
+    }
+    let .Some(code) = run.code() else { fail Failed { why: "no code: the other computer never revealed its key" } }
+    let .Some(theirs) = run.peer() else { fail Failed { why: "no key from the other computer" } }
+    if !confirm(peer, code)? { fail Failed { why: "not paired: nothing was saved" } }
+    keys.save_peer(place, ip, theirs) catch { keys.Problem { why } => fail Failed { why } }
+    say("paired with ${ip.text()}: run \"hyprvein share EDGE ${ip.text()}\" on both computers")?
+}

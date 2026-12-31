@@ -1,0 +1,159 @@
+/// The two files hyprvein keeps under `$XDG_STATE_HOME/hyprvein`: our private key and the
+/// computers we are paired with.
+///
+///   key    our X25519 private key, 64 hex digits, readable by us alone
+///   peers  one `IP HEXPUBKEY` per line, nobody else may write it
+namespace hyprvein.keys
+
+/// A file that cannot be used, said in words fit to show.
+pub struct Problem { why: str }
+
+priv const KEY_FILE: str = "key"
+priv const PEERS_FILE: str = "peers"
+
+/// Where the files live: `$XDG_STATE_HOME/hyprvein`, else `$HOME/.local/state/hyprvein`.
+pub fn dir(xdg: Option<str>, home: Option<str>) -> str fails { Problem } {
+    if xdg is .Some(x) && x.starts_with("/") { return std.path.join(x, "hyprvein") }
+    // A relative XDG_STATE_HOME is ignored, as the spec says.
+    let .Some(h) = home else { fail Problem { why: "cannot find a place for hyprvein's files: set HOME or XDG_STATE_HOME" } }
+    if h.is_empty() { fail Problem { why: "cannot find a place for hyprvein's files: HOME is empty" } }
+    std.path.join(h, ".local/state/hyprvein")
+}
+
+/// The files' directory for this process.
+pub fn here() -> str needs { std.sys.Env } fails { Problem } {
+    dir(std.sys.Env.var("XDG_STATE_HOME"), std.sys.Env.var("HOME"))?
+}
+
+priv fn io(e: std.sys.IoError, what: str) -> Problem {
+    Problem { why: "$what: ${e.path} (${e.kind.message()})" }
+}
+
+/// Permission bits of `path`, which must be a plain file or directory of the kind asked for.
+priv fn mode_of(path: str, dir: bool) -> u16 needs { std.sys.Fs } fails { Problem } {
+    let st = std.sys.Fs.stat(path) catch { e => fail io(e, "cannot read") }
+    let want = if dir { std.sys.FileKind.Dir } else { std.sys.FileKind.File }
+    if st.kind != want { fail Problem { why: if dir { "$path is not a directory" } else { "$path is not a regular file" } } }
+    st.mode & 0o777
+}
+
+/// Make the directory if it is not there (readable by us alone), and refuse one others can change.
+pub fn ensure_dir(path: str) needs { std.sys.Fs } fails { Problem } {
+    let there = std.sys.Fs.exists(path) catch { e => fail io(e, "cannot read") }
+    if !there {
+        let parent = std.path.parent(path) catch { _ => fail Problem { why: "no directory above $path" } }
+        std.sys.Fs.make_dir_all(parent) catch { e => fail io(e, "cannot make") }
+        std.sys.Fs.create_dir_mode(path, 0o700) catch { e => fail io(e, "cannot make") }
+        return
+    }
+    if mode_of(path, true)? & 0o022 != 0 {
+        fail Problem { why: "$path can be changed by others: run chmod go-w $path" }
+    }
+}
+
+priv fn file(dir: str, name: str) -> str { std.path.join(dir, name) }
+
+priv fn key_of(hex: [u8]) -> [u8; 32] requires hex.len() == 32 {
+    let k: [u8; 32] = [0; 32]
+    for i in 0..32 { k[i] = hex[i] }
+    k
+}
+
+/// 32 bytes from 64 hex digits and nothing else, bar a line end.
+priv fn parse_key(text: str) -> Option<[u8; 32]> {
+    let t = text.trim()
+    if t.len() != 64 { return .None }
+    let .Some(bytes) = (try std.enc.hex_decode_vec(t)).ok() else { return .None }
+    if bytes.len() != 32 { return .None }
+    .Some(key_of(bytes))
+}
+
+/// Our private key. It must be there already, and readable by us alone.
+pub fn private_key(dir: str) -> [u8; 32] needs { std.sys.Fs } fails { Problem } {
+    let path = file(dir, KEY_FILE)
+    let there = std.sys.Fs.exists(path) catch { e => fail io(e, "cannot read") }
+    if !there { fail Problem { why: "no key at $path: run \"hyprvein pair\" first" } }
+    if mode_of(path, false)? & 0o077 != 0 {
+        fail Problem { why: "$path can be read by others: run chmod 600 $path (or delete it and pair again)" }
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path, kind } => fail Problem { why: "cannot read $path (${kind.message()})" },
+        std.Malformed { at } => fail Problem { why: "$path is not a hex key: bad text at byte $at" },
+    }
+    let .Some(k) = parse_key(text) else {
+        fail Problem { why: "$path is not a key: it must hold 64 hex digits. Delete it and pair again to make a new one" }
+    }
+    k
+}
+
+/// Our private key, made from random bytes first if this is the first time.
+pub fn private_key_or_new(dir: str) -> [u8; 32] needs { std.sys.Fs, std.sys.Random } fails { Problem } {
+    let path = file(dir, KEY_FILE)
+    let there = std.sys.Fs.exists(path) catch { e => fail io(e, "cannot read") }
+    if there { return private_key(dir)? }
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail Problem { why: "cannot get random bytes" } }
+    let text = "${std.enc.hex_str(bytes)}\n"
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { e => fail io(e, "cannot write") }
+    private_key(dir)?
+}
+
+/// The computers we are paired with and the keys they proved.
+@derive(Copy)
+pub struct Peer {
+    ip: std.sys.Ipv4Addr
+    key: [u8; 32]
+}
+
+priv fn parse_peers(path: str, text: str) -> Vec<Peer> fails { Problem } {
+    let peers: Vec<Peer> = []
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let parts = t.replace("\t", " ").split(" ").filter { x => !x.is_empty() }
+        let ok = parts.len() == 2
+        let ip: Option<std.sys.Ipv4Addr> = if ok { (try std.sys.Ipv4Addr.parse(parts[0])).ok() } else { .None }
+        if ip is .Some(a) && parse_key(parts[1]) is .Some(k) {
+            if (peers.filter { p => p.ip == a }).len() > 0 {
+                fail Problem { why: "$path names ${a.text()} twice (line $n). Keep one line, or pair again" }
+            }
+            peers.push(Peer { ip: a, key: k })
+        } else {
+            fail Problem { why: "$path line $n is not \"IP HEXPUBKEY\". Fix or delete it, or pair again" }
+        }
+    }
+    peers
+}
+
+priv fn load_peers(dir: str) -> Vec<Peer> needs { std.sys.Fs } fails { Problem } {
+    let path = file(dir, PEERS_FILE)
+    let there = std.sys.Fs.exists(path) catch { e => fail io(e, "cannot read") }
+    if !there { return [] }
+    if mode_of(path, false)? & 0o022 != 0 {
+        fail Problem { why: "$path can be changed by others: run chmod go-w $path" }
+    }
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { path, kind } => fail Problem { why: "cannot read $path (${kind.message()})" },
+        std.Malformed { at } => fail Problem { why: "$path is not text: bad byte at $at" },
+    }
+    parse_peers(path, text)?
+}
+
+/// The key `ip` proved when we paired with it, or `.None` if we never did.
+pub fn peer_key(dir: str, ip: std.sys.Ipv4Addr) -> Option<[u8; 32]> needs { std.sys.Fs } fails { Problem } {
+    for p in load_peers(dir)? {
+        if p.ip == ip { return .Some(p.key) }
+    }
+    .None
+}
+
+/// Remember that `ip` has `key`, replacing any earlier line for `ip`.
+pub fn save_peer(dir: str, ip: std.sys.Ipv4Addr, key: [u8; 32]) needs { std.sys.Fs } fails { Problem } {
+    let peers = load_peers(dir)?
+    let at = peers.find_index { p => p.ip == ip }
+    if at is .Some(i) { peers[i].key = key } else { peers.push(Peer { ip, key }) }
+    let text = ""
+    for p in peers { text.push("${p.ip.text()} ${std.enc.hex_str(p.key)}\n") }
+    std.sys.Fs.write(file(dir, PEERS_FILE), std.bytes.of_str(text)) catch { e => fail io(e, "cannot write") }
+}

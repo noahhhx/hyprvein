@@ -3,7 +3,8 @@ Package {
     entry: "hyprvein.main"
     src: "src"
     toolchain: "0.0.28"
-    caps: [.Env, .Stdio]
+    caps: [.Env, .Stdio, .Fs, .Net, .Random, .Clock]
+    test_caps: [.Process]
     ffi: Ffi {
         symbols: ["hv_*"]
         linux: Link {
