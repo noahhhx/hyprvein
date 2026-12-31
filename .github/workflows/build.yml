@@ -56,7 +56,7 @@ jobs:
             binary: hyprvein
           - name: binary
             image: archlinux:latest
-            setup: pacman -Syu --noconfirm libei libxkbcommon wayland && chmod +x dist/hyprvein-linux-x86_64
+            setup: pacman -Syu --noconfirm libxkbcommon && chmod +x dist/hyprvein-linux-x86_64
             binary: dist/hyprvein-linux-x86_64
     name: install (${{ matrix.name }})
     container: ${{ matrix.image }}

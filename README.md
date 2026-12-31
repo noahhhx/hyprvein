@@ -18,8 +18,8 @@ computer, shortcuts included.
 - x86_64 Linux
 - UDP port 4343 open on both computers
 
-The binary and the .deb also need glibc 2.36, libei 1.0, libwayland-client 1.20 and
-libxkbcommon 1.10 (1.12.3 for the .deb), or newer. The .deb and Nix install the libraries for you.
+The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for the .deb), or
+newer. The .deb and Nix install the library for you.
 
 ### Any distribution
 

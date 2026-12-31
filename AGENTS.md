@@ -12,7 +12,8 @@ Add every user-visible change to `CHANGELOG.md`, under Unreleased.
   or the install script. To change the version, edit `nix/blood.nix`.
 - Run `blood check`, `blood lint` and `blood test` before calling work done. Build
   with `blood build -o target/hyprvein`.
-- Read `docs/design.md` before changing `csrc/` or the capture code.
+- Read `docs/design.md` before changing the capture code: `src/native.blood`, `src/wayland.blood`,
+  `src/ei.blood` and `src/xkb.blood`.
 - Search with `blood pkg search` and `blood map --sig` before writing a helper.
 
 ## Testing in VMs
