@@ -11,6 +11,7 @@ priv shareable extern service Wire {
     fn copy_in(@ptr mut dst: [u8], src: u64, len: u64) -> u64 = "memcpy"
     fn copy_out(dst: u64, @ptr src: [u8], len: u64) -> u64 = "memcpy"
     fn close(fd: i32) -> i32 = "close"
+    fn raise(sig: i32) -> i32 = "raise"
 }
 
 /// A request the fake compositor got: what it was sent to, the opcode, its words and how many
@@ -248,6 +249,13 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             let flushed = s.flush()
             assert std.perf.heap_allocs() - allocs == 0 && std.perf.buffer_copies() - copies == 0
             assert woke == HAS_INPUT && took && ev.sent_us == 4343 && flushed == 0
+
+            // SIGTERM is blocked, so it waits in the signalfd, and every wait after says so.
+            let _ = Wire.raise(15)
+            assert s.wait(100, false) & QUIT != 0
+            assert s.wait(100, false) & QUIT != 0
+            let info = std.bytes.Bytes.zeroed(128)
+            let _ = std.os.Libc.read(s.sig, mut info) ?? 0
 
             s.release(9, 1918.0, 500.0)
             s.move_by(256, -256)
