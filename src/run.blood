@@ -1,0 +1,263 @@
+/// The event loop: captured input out, the peer's input in.
+namespace hyprvein
+
+/// Resend after this long without an ack.
+priv const RESEND_US: u64 = 10_000
+/// While crossing, say something at least this often.
+priv const BEAT_US: u64 = 100_000
+/// While crossing, ask for an ack when the peer has been quiet this long.
+priv const QUIET_US: u64 = 50_000
+/// End the crossing when the peer has been silent this long.
+priv const LOST_US: u64 = 500_000
+priv const HELLO_US: u64 = 1_000_000
+/// The edge does nothing until the peer is heard, and again once it's silent this long.
+priv const OFFLINE_US: u64 = 3_000_000
+
+pub struct Node {
+    s: native.Session
+    edge: Edge
+    span: Span = Span {}
+    ready: bool = false
+    /// Our barrier is on, so pushing the edge crosses.
+    armed: bool = false
+    /// Hyprland is giving us input, under this activation id.
+    captured: bool = false
+    id: u32 = 0
+    /// Motion that arrived before the `ORIGIN` of activation `early_id`.
+    early_id: u32 = 0
+    early_x: f64 = 0.0
+    early_y: f64 = 0.0
+    /// When the current crossing from us began.
+    since: u64 = 0
+    tx: Sender = Sender {}
+    rx: Receiver = Receiver {}
+    /// Where the last crossing to us went back, to repeat if that packet was lost.
+    returned: u32 = 0
+    heard: u64 = 0
+    /// Last input packet for the current crossing to us.
+    fed: u64 = 0
+    /// The peer wants an ack once its input is applied.
+    owe_ack: bool = false
+    sent: u64 = 0
+    greeted: u64 = 0
+    dirty: bool = false
+    out: std.bytes.Bytes
+    ops: Vec<wire.Input> = []
+    /// Ask for an ack on every packet and collect round trips.
+    stats: bool = false
+    rtt: Vec<u64> = []
+}
+
+priv fn send_head(mut n: Node, head: wire.Head) needs { native.Shim } {
+    wire.encode(head, [], mut n.out)
+    native.Shim.send(n.s, n.out)
+}
+
+/// Do what the peer asked for.
+priv fn inject(mut n: Node) needs { native.Shim } fails { Failed } {
+    if n.ops.len() == 0 { return }
+    for op in n.ops {
+        if op.kind == native.MOTION {
+            native.Shim.move_by(n.s, op.a, op.b)
+        } else if op.kind == native.BUTTON {
+            native.Shim.button(n.s, op.code, op.a != 0)
+        } else if op.kind == native.SCROLL {
+            native.Shim.scroll(n.s, op.a, op.b, op.code != 0)
+        } else if op.kind == native.SCROLL_STOP {
+            native.Shim.scroll_stop(n.s, op.a != 0, op.b != 0)
+        }
+    }
+    n.ops.clear()
+    check(native.Shim.flush(n.s))?
+}
+
+/// Our capture is over: finish any drag that started here and ended on the peer.
+priv fn settle(mut n: Node) needs { native.Shim } fails { Failed } {
+    n.captured = false
+    n.tx.active = false
+    for code in n.tx.owed { native.Shim.button(n.s, code, false) }
+    n.tx.owed.clear()
+    check(native.Shim.flush(n.s))?
+}
+
+/// Put our cursor just inside the edge, ending any capture.
+priv fn land(mut n: Node, along: u32) needs { native.Shim } fails { Failed } {
+    let (x, y) = n.edge.inside(n.span, along)
+    native.Shim.release(n.s, n.id, x, y)
+    settle(mut n)?
+}
+
+priv fn on_local(mut n: Node, ev: native.Event) needs { native.Shim, std.sys.Stdio } fails { Failed } {
+    if ev.kind == native.MOTION {
+        if n.tx.active {
+            n.tx.motion(ev.x, ev.y)
+            n.dirty = true
+        } else {
+            n.early_x += ev.x
+            n.early_y += ev.y
+        }
+    } else if ev.kind == native.READY {
+        n.span = Span { x: ev.x, y: ev.y, len: ev.code.to_f64() }
+        n.ready = true
+    } else if ev.kind == native.ENTER {
+        n.early_id = ev.code
+        n.early_x = 0.0
+        n.early_y = 0.0
+    } else if ev.kind == native.ORIGIN {
+        let along = n.edge.along(n.span, ev.x, ev.y)
+        n.captured = true
+        n.id = ev.code
+        if n.rx.active {
+            // The peer's mouse pushed back through our edge: hand it back.
+            n.returned = along
+            n.rx.stop(mut n.ops)
+            land(mut n, along)?
+            inject(mut n)?
+            let epoch = n.rx.epoch
+            send_head(mut n, wire.Head { kind: wire.RETURN, epoch, along })
+            say("handed back")?
+        } else {
+            n.tx.start(native.Shim.epoch(), along)
+            if n.early_id == ev.code { n.tx.motion(n.early_x, n.early_y) }
+            n.since = native.Shim.now_us()
+            n.dirty = true
+            say("crossed out")?
+        }
+    } else if ev.kind == native.LEAVE {
+        if ev.code == n.id && n.captured { settle(mut n)? }
+    } else if n.tx.active {
+        if ev.kind == native.SCROLL {
+            n.tx.event(ev.kind, ev.code, (ev.x * 256.0).to_i32(), (ev.y * 256.0).to_i32())
+        } else if ev.kind == native.BUTTON {
+            n.tx.button(ev.code, ev.x != 0.0)
+        } else {
+            n.tx.event(ev.kind, ev.code, ev.x.to_i32(), ev.y.to_i32())
+        }
+        n.dirty = true
+    }
+}
+
+priv fn on_input(mut n: Node, head: wire.Head, data: [u8], now: u64) needs { native.Shim, std.sys.Stdio } fails { Failed } {
+    if !n.ready { return }
+    if head.epoch == n.rx.epoch && !n.rx.active {
+        // It missed our `RETURN`.
+        let along = n.returned
+        send_head(mut n, wire.Head { kind: wire.RETURN, epoch: head.epoch, along })
+        return
+    }
+    if head.epoch != n.rx.epoch {
+        // Late packets of an older crossing, unless the peer's clock went back.
+        if head.epoch < n.rx.epoch && now - n.fed < OFFLINE_US { return }
+        // Both crossed at once: the newer one wins.
+        if n.tx.active && n.tx.epoch > head.epoch { return }
+        n.rx.stop(mut n.ops)
+        inject(mut n)?
+        n.rx.start(head.epoch)
+        n.returned = head.along
+        land(mut n, head.along)?
+        say("crossed in")?
+    }
+    n.fed = now
+    n.rx.apply(head, data, mut n.ops)
+    if head.flags & wire.WANT_ACK != 0 { n.owe_ack = true }
+}
+
+priv fn on_packet(mut n: Node, data: [u8]) needs { native.Shim, std.sys.Stdio } fails { Failed } {
+    let .Some(head) = wire.decode(data) else { return }
+    let now = native.Shim.now_us()
+    if !online(n, now) {
+        // Answer at once, so both edges open together.
+        n.greeted = 0
+    }
+    n.heard = now
+    if head.kind == wire.INPUT {
+        on_input(mut n, head, data, now)?
+    } else if head.kind == wire.ACK {
+        if n.stats && n.tx.active && head.epoch == n.tx.epoch && head.seq == n.tx.seq { n.rtt.push(now - n.sent) }
+        n.tx.on_ack(head)
+    } else if head.kind == wire.RETURN {
+        if n.tx.active && head.epoch == n.tx.epoch {
+            land(mut n, head.along)?
+            say("came back")?
+        }
+    }
+}
+
+priv fn online(n: Node, now: u64) -> bool { n.heard > 0 && now - n.heard < OFFLINE_US }
+
+/// Send what is due and notice silence.
+priv fn tick(mut n: Node) needs { native.Shim, std.sys.Stdio } fails { Failed } {
+    let now = native.Shim.now_us()
+    if n.tx.active {
+        let last = if n.heard > n.since { n.heard } else { n.since }
+        if now - last > LOST_US {
+            let along = n.tx.along
+            land(mut n, along)?
+            say("lost the other computer")?
+        } else if n.dirty || now - n.sent >= (if n.tx.pending() { RESEND_US } else { BEAT_US }) {
+            n.tx.packet(n.stats || !n.dirty || now - last > QUIET_US, mut n.out)
+            // Stamped first, so round trips include the send itself.
+            n.sent = native.Shim.now_us()
+            native.Shim.send(n.s, n.out)
+        }
+    }
+    n.dirty = false
+    if n.rx.active && now - n.fed > LOST_US {
+        n.rx.stop(mut n.ops)
+        inject(mut n)?
+        say("lost the other computer")?
+    }
+    if now - n.greeted >= HELLO_US {
+        n.greeted = now
+        send_head(mut n, wire.Head { kind: wire.HELLO })
+    }
+    let want = n.ready && online(n, now)
+    if want != n.armed && !n.captured {
+        n.armed = want
+        native.Shim.arm(n.s, want)
+        check(native.Shim.flush(n.s))?
+        say(if want { "connected" } else { "waiting for the other computer" })?
+    }
+    if n.rtt.len() >= 1000 {
+        report("input to ack", mut n.rtt)?
+        n.rtt.clear()
+    }
+}
+
+/// Milliseconds until `tick` has something to do.
+priv fn patience(n: Node) -> i32 {
+    if n.tx.active && n.tx.pending() { 10 } else if n.tx.active || n.rx.active { 100 } else { 500 }
+}
+
+/// Share the mouse with `peer` through `edge` until Hyprland goes away.
+priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shim, std.sys.Stdio } fails { Failed } {
+    let s = open(edge)?
+    provide { std.mem.Arena } {
+        let ip = std.ffi.CStr.from_str(peer) catch { _ => fail Failed { why: "bad address: $peer" } }
+        if native.Shim.connect(s, ip, PORT) < 0 {
+            fail Failed { why: "cannot use UDP port $PORT with $peer (is hyprvein already running?)" }
+        }
+    }
+    let n = Node { s, edge, stats, out: std.bytes.Bytes.with_capacity(wire.MAX_PACKET) }
+    let ev = native.Event {}
+    let buf: [u8; 1072] = [0; 1072]
+    while true {
+        let got = native.Shim.wait(s, patience(n), spin)
+        check(got)?
+        if got & native.HAS_PACKET != 0 {
+            loop {
+                let len = native.Shim.recv(s, mut buf).to_u64()
+                if len == 0 { break }
+                on_packet(mut n, buf[0..len])?
+            }
+            inject(mut n)?
+            if n.owe_ack {
+                n.owe_ack = false
+                let (epoch, seq, along) = (n.rx.epoch, n.rx.seen, n.rx.applied)
+                send_head(mut n, wire.Head { kind: wire.ACK, epoch, seq, along })
+            }
+        }
+        while native.Shim.next(s, mut ev) { on_local(mut n, ev)? }
+        tick(mut n)?
+    }
+}

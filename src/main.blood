@@ -1,0 +1,114 @@
+/// Share one mouse between two computers running Hyprland.
+namespace hyprvein
+
+pub struct Failed { why: str }
+
+pub const PORT: u16 = 4343
+
+priv const USAGE: str = """
+    usage: hyprvein share EDGE PEER_IP [spin] [stats]
+           hyprvein bench N [spin]
+
+    share  pushing the cursor through EDGE (left, right, top or bottom) moves it to PEER_IP.
+           Input is NOT encrypted yet: only use it on a network you trust.
+    bench  time N motions on this computer: virtual mouse -> Hyprland -> capture
+    spin   poll without sleeping: lower latency, one busy core
+    stats  print round-trip times to the peer
+    """
+
+priv fn say(line: str) needs { std.sys.Stdio } fails { Failed } {
+    std.sys.Stdio.write_out("$line\n") catch { _ => fail Failed { why: "cannot write output" } }
+}
+
+priv fn number(s: str) -> u64 fails { Failed } {
+    std.num.parse_u64(s) catch { _ => fail Failed { why: "not a number: $s" } }
+}
+
+priv fn check(status: i32) fails { Failed } {
+    if status < 0 { fail Failed { why: "lost the connection to Hyprland" } }
+}
+
+priv fn open(edge: Edge) -> native.Session needs { native.Shim } fails { Failed } {
+    let .Some(s) = native.Shim.open(edge.code()) else { fail Failed { why: "cannot capture input from Hyprland" } }
+    s
+}
+
+/// One sorted sample set as `name p50 p99 max`, in microseconds.
+priv fn report(name: str, mut us: Vec<u64>) needs { std.sys.Stdio } fails { Failed } {
+    us.sort()
+    let n = us.len()
+    say("$name p50=${us[n / 2]} p99=${us[n * 99 / 100]} max=${us[n - 1]} us (n=$n)")?
+}
+
+/// Wait for one kind of event, skipping others.
+priv fn wait_for(s: native.Session, kind: u32, mut ev: native.Event, spin: bool) needs { native.Shim } fails { Failed } {
+    while true {
+        while native.Shim.next(s, mut ev) {
+            if ev.kind == kind { return }
+        }
+        let got = native.Shim.wait(s, 2000, spin)
+        check(got)?
+        if got == 0 { fail Failed { why: "timed out waiting for event $kind" } }
+    }
+}
+
+priv fn bench(n: u64, spin: bool) needs { native.Shim, std.sys.Stdio } fails { Failed } {
+    if n == 0 { fail Failed { why: "N must be at least 1" } }
+    let s = open(.Right)?
+    let ev = native.Event {}
+    wait_for(s, native.READY, mut ev, spin)?
+    native.Shim.arm(s, true)
+    native.Shim.move_by(s, 20000 * 256, 0)
+    wait_for(s, native.MOTION, mut ev, spin)?
+
+    let total: Vec<u64> = Vec.with_capacity(n)
+    let deliver: Vec<u64> = Vec.with_capacity(n)
+    let send: Vec<u64> = Vec.with_capacity(n)
+    let step: i32 = 256
+    for _ in 0..n {
+        let start = native.Shim.now_us()
+        native.Shim.move_by(s, step, 0)
+        check(native.Shim.flush(s))?
+        let sent = native.Shim.now_us()
+        wait_for(s, native.MOTION, mut ev, spin)?
+        total.push(ev.recv_us - start)
+        deliver.push(ev.recv_us - ev.sent_us)
+        send.push(sent - start)
+        step = 0 - step
+        // Pace like a 1000 Hz mouse.
+        while native.Shim.now_us() < start + 1000 {}
+    }
+    native.Shim.close(s)
+    report("write to compositor", mut send)?
+    report("compositor to us   ", mut deliver)?
+    report("full loop          ", mut total)?
+}
+
+priv fn run(args: Vec<str>) needs { native.Shim, std.sys.Stdio } fails { Failed, BadEdge } {
+    let spin = args.contains("spin")
+    if args.len() >= 3 && args[0] == "share" {
+        share(Edge.parse(args[1])?, args[2], spin, args.contains("stats"))?
+    } else if args.len() >= 2 && args[0] == "bench" {
+        bench(number(args[1])?, spin)?
+    } else {
+        fail Failed { why: USAGE }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    provide { native.Shim } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            Failed { why } => {
+                std.sys.Stdio.eprintln(why)
+                1
+            },
+            BadEdge { name } => {
+                std.sys.Stdio.eprintln("unknown edge: $name (use left, right, top or bottom)")
+                1
+            },
+        }
+    }
+}

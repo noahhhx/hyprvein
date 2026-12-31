@@ -4,7 +4,7 @@ Share one mouse between Hyprland computers. Push the cursor off the edge of one
 screen and it appears on the computer next to it, like a multi-monitor setup.
 
 > [!WARNING]
-> hyprvein is at the planning stage. There is nothing to install yet.
+> hyprvein is an early prototype with **no encryption yet**. Only use it on a network you trust.
 
 ## Goals
 
@@ -24,6 +24,15 @@ to load it automatically when you enter the directory.
 `vm/lab up` boots two Hyprland VMs on a private network, for testing without a
 second computer. `vm/lab move a 200 0` moves the first one's mouse. See
 `vm/lab --help`; it needs Nix and KVM.
+
+Build with `blood build -o target/hyprvein`, then run it on both computers:
+
+```sh
+hyprvein share right 192.168.1.20   # on the left computer
+hyprvein share left 192.168.1.10    # on the right computer
+```
+
+Both need UDP port 4343 open. See [docs/design.md](docs/design.md) for how it works.
 
 ## Similar projects
 
