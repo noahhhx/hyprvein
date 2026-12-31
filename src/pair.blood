@@ -47,7 +47,7 @@ priv fn confirm(peer: str, code: u32) -> bool needs { std.sys.Stdio } fails { Fa
     say("code: ${pairing.show(code)}")?
     std.sys.Stdio.write_out("Does $peer show the same code? Type y to pair: ") catch { _ => fail Failed { why: "cannot write output" } }
     let .Some(line) = read_line()? else { return false }
-    let answer = line.trim()
+    let answer = std.text.ascii_lower_str(line.trim())
     answer == "y" || answer == "yes"
 }
 

@@ -1,0 +1,137 @@
+namespace hyprvein.noise
+
+// Noise_KK_25519_ChaChaPoly_SHA256 from the Cacophony test vectors (the file snow ships as
+// tests/vectors/cacophony.txt), with prologue "John Galt". Messages 0 and 1 are the handshake;
+// 2 onwards are transport messages, the initiator's on even numbers.
+
+priv fn hex(s: str) -> Vec<u8> {
+    std.enc.hex_decode_vec(s) ?? []
+}
+
+priv fn key(s: str) -> [u8; 32] {
+    let v = hex(s)
+    assert v.len() == 32
+    array(v)
+}
+
+priv const GALT: [u8; 9] = b"John Galt"
+priv const INIT_STATIC: str = "e61ef9919cde45dd5f82166404bd08e38bceb5dfdfded0a34c8df7ed542214d1"
+priv const INIT_EPHEMERAL: str = "893e28b9dc6ca8d611ab664754b8ceb7bac5117349a4439a6b0569da977c464a"
+priv const INIT_REMOTE: str = "31e0303fd6418d2f8c0e78b91f22e8caed0fbe48656dcf4767e4834f701b8f62"
+priv const RESP_STATIC: str = "4a3acbfdb163dec651dfa3194dece676d437029c62a408b4c5ea9114246e4893"
+priv const RESP_EPHEMERAL: str = "bbdb4cdbd309f1a1f2e1456967fe288cadd6f712d65dc7b7793d5e63da6b375b"
+priv const RESP_REMOTE: str = "6bc3822a2aa7f4e6981d6538692b3cdf3e6df9eea6ed269eb41d93c22757b75a"
+priv const HASH: str = "24c6b51ecb76277140ca018b5985bc9f03de321dae2d34dcae433dafef0131d9"
+priv const PAYLOADS: [str; 6] = [
+    "4c756477696720766f6e204d69736573"
+    "4d757272617920526f746862617264"
+    "462e20412e20486179656b"
+    "4361726c204d656e676572"
+    "4a65616e2d426170746973746520536179"
+    "457567656e2042f6686d20766f6e2042617765726b"
+]
+priv const CIPHERTEXTS: [str; 6] = [
+    "ca35def5ae56cec33dc2036731ab14896bc4c75dbb07a61f879f8e3afa4c79440177015efc1fe7a37c629af7120a96274e6ab7afcc9261901d0e09ae32a5bb96"
+    "95ebc60d2b1fa672c1f46a8aa265ef51bfe38e7ccb39ec5be34069f144808843b274d3429adc47ca093ba63ef90f8da89fda108db471dccfa4894aa7b00003"
+    "966b05bc69ec01b8454d3160a214e6f24a3d884eb31ec2408af63f"
+    "0ad887fba4f611bbb4afe44ba3556b8164332ca7d5934634d63d80"
+    "012b28ae646ae7830e2c5472cb023eab071c1db3d8413ec69b513b83832f974c2d"
+    "bb3e6a48160d9c5971d37f975727294e0d868342db31832e54d07191ab0ca3c3703b5ed3d9"
+]
+
+/// Both roles' keys must be what the vector says before anything else is worth checking.
+test "the vector's public keys match its private keys" {
+    assert public(key(INIT_STATIC)) == key(RESP_REMOTE)
+    assert public(key(RESP_STATIC)) == key(INIT_REMOTE)
+}
+
+test "the protocol name fits the hash without being hashed" {
+    assert PROTOCOL.len() == 32
+}
+
+priv fn transport_matches(init: Keys, resp: Keys) fails { Bad } {
+    // Message `i` for 2..6: initiator sends the even ones.
+    for i in 2..6 {
+        let n = (i - 2) / 2
+        let (from, to) = if i % 2 == 0 { (init.send, resp.recv) } else { (resp.send, init.recv) }
+        let plain = hex(PAYLOADS[i])
+        let sealed = std.bytes.Bytes.new()
+        seal(from, n, [], plain, mut sealed)?
+        assert sealed.view_of() == hex(CIPHERTEXTS[i])
+        let opened = std.bytes.Bytes.new()
+        open(to, n, [], hex(CIPHERTEXTS[i]), mut opened)?
+        assert opened.view_of() == plain
+    }
+}
+
+test "the initiator writes and reads the published messages byte for byte" {
+    let m1 = std.bytes.Bytes.new()
+    let i = initiate(GALT, key(INIT_STATIC), key(INIT_REMOTE), key(INIT_EPHEMERAL), hex(PAYLOADS[0]), mut m1)?
+    assert m1.view_of() == hex(CIPHERTEXTS[0])
+    let got = std.bytes.Bytes.new()
+    let keys = i.finish(hex(CIPHERTEXTS[1]), mut got)?
+    assert got.view_of() == hex(PAYLOADS[1])
+    assert keys.hash == key(HASH)
+    // The responder's keys come from the other test; here one side's own are enough to
+    // open what the vector says the responder sent.
+    let sealed = std.bytes.Bytes.new()
+    seal(keys.send, 0, [], hex(PAYLOADS[2]), mut sealed)?
+    assert sealed.view_of() == hex(CIPHERTEXTS[2])
+    let opened = std.bytes.Bytes.new()
+    open(keys.recv, 0, [], hex(CIPHERTEXTS[3]), mut opened)?
+    assert opened.view_of() == hex(PAYLOADS[3])
+}
+
+test "the responder reads and writes the published messages byte for byte" {
+    let got = std.bytes.Bytes.new()
+    let m2 = std.bytes.Bytes.new()
+    let keys = respond(GALT, key(RESP_STATIC), key(RESP_REMOTE), key(RESP_EPHEMERAL), hex(CIPHERTEXTS[0]), mut got, hex(PAYLOADS[1]), mut m2)?
+    assert got.view_of() == hex(PAYLOADS[0])
+    assert m2.view_of() == hex(CIPHERTEXTS[1])
+    assert keys.hash == key(HASH)
+    let sealed = std.bytes.Bytes.new()
+    seal(keys.send, 0, [], hex(PAYLOADS[3]), mut sealed)?
+    assert sealed.view_of() == hex(CIPHERTEXTS[3])
+    let opened = std.bytes.Bytes.new()
+    open(keys.recv, 0, [], hex(CIPHERTEXTS[2]), mut opened)?
+    assert opened.view_of() == hex(PAYLOADS[2])
+}
+
+test "all four transport messages open and seal as published, in both directions" {
+    let m1 = std.bytes.Bytes.new()
+    let i = initiate(GALT, key(INIT_STATIC), key(INIT_REMOTE), key(INIT_EPHEMERAL), hex(PAYLOADS[0]), mut m1)?
+    let got = std.bytes.Bytes.new()
+    let m2 = std.bytes.Bytes.new()
+    let resp = respond(GALT, key(RESP_STATIC), key(RESP_REMOTE), key(RESP_EPHEMERAL), m1, mut got, hex(PAYLOADS[1]), mut m2)?
+    let back = std.bytes.Bytes.new()
+    let init = i.finish(m2, mut back)?
+    assert back.view_of() == hex(PAYLOADS[1])
+    assert init.send == resp.recv && init.recv == resp.send
+    transport_matches(init, resp)?
+}
+
+test "a handshake with the wrong key, a flipped bit or a short message is refused" {
+    let m1 = std.bytes.Bytes.new()
+    let i = initiate(GALT, key(INIT_STATIC), key(INIT_REMOTE), key(INIT_EPHEMERAL), [], mut m1)?
+    let got = std.bytes.Bytes.new()
+    let m2 = std.bytes.Bytes.new()
+    // Someone who is not the initiator.
+    assert (try respond(GALT, key(RESP_STATIC), public(key(INIT_EPHEMERAL)), key(RESP_EPHEMERAL), m1, mut got, [], mut m2)).is_err()
+    assert m2.is_empty() && got.is_empty()
+    for at in 0..m1.len() {
+        let bad = m1.view_of().to_vec()
+        bad[at] = bad[at] ^ 1
+        assert (try respond(GALT, key(RESP_STATIC), key(RESP_REMOTE), key(RESP_EPHEMERAL), bad, mut got, [], mut m2)).is_err()
+    }
+    for n in 0..m1.len() {
+        assert (try respond(GALT, key(RESP_STATIC), key(RESP_REMOTE), key(RESP_EPHEMERAL), m1.view_of()[0..n], mut got, [], mut m2)).is_err()
+    }
+    assert m2.is_empty()
+    let ok = respond(GALT, key(RESP_STATIC), key(RESP_REMOTE), key(RESP_EPHEMERAL), m1, mut got, [], mut m2)?
+    for at in 0..m2.len() {
+        let bad = m2.view_of().to_vec()
+        bad[at] = bad[at] ^ 1
+        assert (try i.clone().finish(bad, mut got)).is_err()
+    }
+    assert ok.send != ok.recv
+}

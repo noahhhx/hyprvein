@@ -1,0 +1,481 @@
+namespace hyprvein
+
+/// Two channels and the datagrams in flight between them. Side 0 is the initiator, side 1 the responder.
+priv struct Rig {
+    ch: Vec<Channel>
+    inbox: Vec<Vec<Vec<u8>>> = [[], []]
+    sent: Vec<Vec<Vec<u8>>> = [[], []]
+    got: Vec<Vec<Vec<u8>>> = [[], []]
+    now: u64 = 1_000_000
+    dice: u64 = 88172645463325252
+    seed: u64 = 0
+    /// Out of 100 datagrams, this many are lost.
+    loss: u64 = 0
+    reorder: bool = false
+    out: std.bytes.Bytes
+    plain: std.bytes.Bytes
+    reply: std.bytes.Bytes
+}
+
+priv const HELLO: [u8; 5] = b"hello"
+
+priv fn secret(n: u8) -> [u8; 32] {
+    let k: [u8; 32] = [n; 32]
+    k[31] = n ^ 0x55
+    k
+}
+
+/// Two computers that know each other, whichever of their keys comes first.
+priv fn keys() -> ([u8; 32], [u8; 32]) {
+    let (x, y) = (secret(3), secret(11))
+    if std.bytes.cmp(noise.public(x), noise.public(y)) == std.Ordering.Less { (x, y) } else { (y, x) }
+}
+
+priv fn rig(loss: u64, reorder: bool) -> Rig {
+    let (a, b) = keys()
+    let ch: Vec<Channel> = [Channel.new(a, noise.public(b)), Channel.new(b, noise.public(a))]
+    assert ch[0].role == Role.Initiator && ch[1].role == Role.Responder
+    Rig { ch, loss, reorder, out: std.bytes.Bytes.new(), plain: std.bytes.Bytes.new(), reply: std.bytes.Bytes.new() }
+}
+
+@overflow(wrap)
+priv fn roll(mut r: Rig) -> u64 {
+    r.dice = r.dice * 6364136223846793005 + 1442695040888963407
+    (r.dice >> 33) % 100
+}
+
+/// Random bytes nobody has used before.
+priv fn fresh_bytes(mut r: Rig) -> [u8; 32] {
+    r.seed += 1
+    // X25519 ignores the low three bits of the first byte, so the count goes further in.
+    let k: [u8; 32] = [0x77; 32]
+    std.bytes.store_u64_le_slice(mut k, 8, r.seed)
+    k
+}
+
+priv fn feed(mut r: Rig, i: u64) {
+    if r.ch[i].hungry() {
+        let k = fresh_bytes(mut r)
+        r.ch[i].stock(k)
+    }
+}
+
+/// Side `from` sends `data`, which may get lost.
+priv fn post(mut r: Rig, from: u64, data: [u8]) {
+    r.sent[from].push(data.to_vec())
+    if roll(mut r) >= r.loss { r.inbox[1 - from].push(data.to_vec()) }
+}
+
+/// Side `i` hears `data`, and answers like the real event loop does.
+priv fn hear(mut r: Rig, i: u64, data: [u8]) -> Heard {
+    let h = r.ch[i].receive(data, r.now, mut r.plain, mut r.reply)
+    if h == Heard.Data {
+        r.got[i].push(r.plain.view_of().to_vec())
+    } else if h == Heard.Reply {
+        let d = r.reply.view_of().to_vec()
+        post(mut r, i, d)
+    } else if h == Heard.Linked {
+        say_hello(mut r, i)
+    }
+    h
+}
+
+priv fn say_hello(mut r: Rig, i: u64) {
+    let _ = tell(mut r, i, HELLO)
+}
+
+/// Side `i` sends `msg` if it has a session.
+priv fn tell(mut r: Rig, i: u64, msg: [u8]) -> bool {
+    if !r.ch[i].seal(msg, mut r.out) { return false }
+    let d = r.out.view_of().to_vec()
+    post(mut r, i, d)
+    true
+}
+
+/// Time passes: handshakes start, datagrams arrive in whatever order, some are lost.
+priv fn step(mut r: Rig) {
+    r.now += 50_000
+    for i in 0..2 {
+        feed(mut r, i)
+        if r.ch[i].poll(r.now, mut r.out) {
+            let d = r.out.view_of().to_vec()
+            post(mut r, i, d)
+        }
+    }
+    for i in 0..2 {
+        let q = std.mem.replace(mut r.inbox[i], [])
+        if r.reorder && roll(mut r) < 40 { q.reverse() }
+        for d in q {
+            feed(mut r, i)
+            hear(mut r, i, d)
+        }
+    }
+}
+
+priv fn contains(hay: [u8], needle: [u8]) -> bool {
+    hay.len() >= needle.len() && std.bytes.find(hay, 0, hay.len(), needle) < hay.len()
+}
+
+priv fn has(got: Vec<Vec<u8>>, msg: [u8]) -> bool {
+    for g in got {
+        if contains(g, msg) { return true }
+    }
+    false
+}
+
+/// Run until both sides can talk, with no loss or reordering.
+priv fn connect(mut r: Rig) {
+    for _ in 0..20 {
+        step(mut r)
+    }
+    assert r.ch[0].seal(HELLO, mut r.out)
+    assert r.ch[1].seal(HELLO, mut r.out)
+}
+
+/// A datagram that the peer would accept right now.
+priv fn data_from(mut r: Rig, i: u64, msg: [u8]) -> Vec<u8> {
+    assert r.ch[i].seal(msg, mut r.out)
+    r.out.view_of().to_vec()
+}
+
+/// What `c` would answer to `d`, from a copy, so the real channel is not disturbed.
+priv fn hears(c: Channel, d: [u8], now: u64) -> Heard {
+    let copy = c.clone()
+    let (plain, reply) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    copy.receive(d, now, mut plain, mut reply)
+}
+
+priv fn probe(r: Rig, i: u64, d: [u8]) -> Heard { hears(r.ch[i], d, r.now) }
+
+priv fn accepted(h: Heard) -> bool { h == Heard.Data || h == Heard.Reply || h == Heard.Linked }
+
+test "two computers connect over a lossy, reordering link and trade packets both ways" {
+    let r = rig(30, true)
+    for n in 0..300u64 {
+        step(mut r)
+        let msg = "from initiator $n"
+        tell(mut r, 0, std.bytes.of_str(msg))
+        let msg = "from responder $n"
+        tell(mut r, 1, std.bytes.of_str(msg))
+    }
+    assert has(r.got[0], b"from responder") && has(r.got[1], b"from initiator")
+    // Everything that got through is something that was sent, unharmed.
+    for g in r.got[1] {
+        assert contains(g, b"from initiator") || g == HELLO.to_vec()
+    }
+    // Nothing was ever sent in the clear.
+    for side in r.sent {
+        for d in side {
+            assert !contains(d, b"from initiator") && !contains(d, b"from responder") && !contains(d, b"hello")
+        }
+    }
+}
+
+test "on a clean link the handshake needs no retry" {
+    let r = rig(0, false)
+    connect(mut r)
+    assert has(r.got[1], b"hello") || has(r.got[0], b"hello")
+}
+
+test "either side restarting reconnects" {
+    let (a, b) = keys()
+    for who in 0..2u64 {
+        let r = rig(10, true)
+        for _ in 0..100 { step(mut r) }
+        assert r.ch[0].seal(HELLO, mut r.out) && r.ch[1].seal(HELLO, mut r.out)
+        // The computer `who` starts over: new process, no keys.
+        r.ch[who] = if who == 0 { Channel.new(a, noise.public(b)) } else { Channel.new(b, noise.public(a)) }
+        r.got = [[], []]
+        for n in 0..400u64 {
+            step(mut r)
+            let msg = "again $n"
+            tell(mut r, 0, std.bytes.of_str(msg))
+            tell(mut r, 1, std.bytes.of_str(msg))
+        }
+        assert has(r.got[0], b"again") && has(r.got[1], b"again")
+    }
+}
+
+test "a replayed data packet is dropped, and nothing already sent can be heard again" {
+    let r = rig(0, false)
+    connect(mut r)
+    let first = data_from(mut r, 0, b"one")
+    let second = data_from(mut r, 0, b"two")
+    assert hear(mut r, 1, first) == Heard.Data
+    assert hear(mut r, 1, second) == Heard.Data
+    assert hear(mut r, 1, first) == Heard.Nothing
+    assert hear(mut r, 1, second) == Heard.Nothing
+    for d in r.sent[0] {
+        let h = probe(r, 1, d)
+        assert h != Heard.Data && h != Heard.Linked
+    }
+    // The session lives on.
+    let third = data_from(mut r, 0, b"three")
+    assert hear(mut r, 1, third) == Heard.Data
+    let back = data_from(mut r, 1, b"ack")
+    assert hear(mut r, 0, back) == Heard.Data
+}
+
+test "a late packet carries nothing new" {
+    let r = rig(0, false)
+    connect(mut r)
+    let p0 = data_from(mut r, 0, b"p0")
+    let p1 = data_from(mut r, 0, b"p1")
+    let p2 = data_from(mut r, 0, b"p2")
+    assert hear(mut r, 1, p2) == Heard.Data
+    assert hear(mut r, 1, p1) == Heard.Nothing
+    assert hear(mut r, 1, p0) == Heard.Nothing
+    let p3 = data_from(mut r, 0, b"p3")
+    assert hear(mut r, 1, p3) == Heard.Data
+}
+
+test "a replayed message 1 changes no session and its answer completes nothing" {
+    let r = rig(0, false)
+    connect(mut r)
+    // The first datagram the initiator ever sent is its message 1.
+    let old = r.sent[0][0].clone()
+    assert old[0] == 1
+    let before = data_from(mut r, 0, b"before")
+    assert hear(mut r, 1, before) == Heard.Data
+    // The responder answers the replay, to nobody who can use it.
+    assert hear(mut r, 1, old) == Heard.Reply
+    let answer = r.reply.view_of().to_vec()
+    assert probe(r, 0, answer) == Heard.Nothing
+    // The live session did not notice.
+    let after = data_from(mut r, 0, b"after")
+    assert hear(mut r, 1, after) == Heard.Data
+    let back = data_from(mut r, 1, b"back")
+    assert hear(mut r, 0, back) == Heard.Data
+    // And what was heard before the replay still cannot be heard again.
+    assert hear(mut r, 1, before) == Heard.Nothing
+}
+
+test "a replayed message 1 cannot make the responder send under keys nobody proved" {
+    let r = rig(0, false)
+    connect(mut r)
+    let old = r.sent[0][0].clone()
+    assert hear(mut r, 1, old) == Heard.Reply
+    // The responder still sends under what it had, and the initiator still hears it.
+    let back = data_from(mut r, 1, b"still the old keys")
+    assert hear(mut r, 0, back) == Heard.Data
+}
+
+test "a message 2 is accepted once" {
+    let r = rig(0, false)
+    feed(mut r, 0)
+    feed(mut r, 1)
+    assert r.ch[0].poll(r.now, mut r.out)
+    let m1 = r.out.view_of().to_vec()
+    assert hear(mut r, 1, m1) == Heard.Reply
+    let m2 = r.reply.view_of().to_vec()
+    assert probe(r, 0, m2) == Heard.Linked
+    assert hear(mut r, 0, m2) == Heard.Linked
+    let hello = data_from(mut r, 0, b"hello")
+    // The second copy finds no handshake to complete, and the first session's counters stand.
+    assert hear(mut r, 0, m2) == Heard.Nothing
+    assert hear(mut r, 1, hello) == Heard.Data
+    assert hear(mut r, 1, hello) == Heard.Nothing
+}
+
+test "nothing is sent before a session, and the responder waits for proof" {
+    let r = rig(0, false)
+    assert !r.ch[0].seal(HELLO, mut r.out) && r.out.is_empty()
+    assert !r.ch[1].seal(HELLO, mut r.out) && r.out.is_empty()
+    feed(mut r, 0)
+    feed(mut r, 1)
+    assert r.ch[0].poll(r.now, mut r.out)
+    let m1 = r.out.view_of().to_vec()
+    assert hear(mut r, 1, m1) == Heard.Reply
+    // It has keys now, but unproved ones.
+    assert !r.ch[1].seal(HELLO, mut r.out)
+    let m2 = r.reply.view_of().to_vec()
+    assert hear(mut r, 0, m2) == Heard.Linked
+    let hello = data_from(mut r, 0, b"hello")
+    assert hear(mut r, 1, hello) == Heard.Data
+    assert r.ch[1].seal(HELLO, mut r.out)
+}
+
+test "the responder keeps its keys until a packet proves the new ones" {
+    let r = rig(0, false)
+    connect(mut r)
+    let old_initiator = r.ch[0].clone()
+    // The initiator restarts, and its handshake reaches the responder.
+    let (a, b) = keys()
+    r.ch[0] = Channel.new(a, noise.public(b))
+    feed(mut r, 0)
+    assert r.ch[0].poll(r.now, mut r.out)
+    let m1 = r.out.view_of().to_vec()
+    assert hear(mut r, 1, m1) == Heard.Reply
+    let m2 = r.reply.view_of().to_vec()
+    // The responder still sends under the keys it had.
+    let old_keys = data_from(mut r, 1, b"old keys")
+    let (plain, reply) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    assert hears(old_initiator, old_keys, r.now) == Heard.Data
+    assert probe(r, 0, old_keys) == Heard.Nothing
+    // The restarted initiator links, and its first packet promotes the new keys.
+    assert hear(mut r, 0, m2) == Heard.Linked
+    let proof = data_from(mut r, 0, b"proof")
+    assert hear(mut r, 1, proof) == Heard.Data
+    let new_keys = data_from(mut r, 1, b"new keys")
+    assert hear(mut r, 0, new_keys) == Heard.Data
+    assert hears(old_initiator, new_keys, r.now) == Heard.Nothing
+}
+
+/// Every one-bit change, every shorter prefix and a longer one of `d` fails to get through `c`.
+priv fn tamper(c: Channel, d: [u8], now: u64) {
+    assert accepted(hears(c, d, now))
+    for at in 0..d.len() {
+        for bit in 0..8u8 {
+            let bad = d.to_vec()
+            bad[at] = bad[at] ^ (1 << bit)
+            assert !accepted(hears(c, bad, now))
+        }
+    }
+    for n in 0..d.len() {
+        assert !accepted(hears(c, d[0..n], now))
+    }
+    let long = d.to_vec()
+    long.push(0)
+    assert !accepted(hears(c, long, now))
+}
+
+test "a flipped bit anywhere, or a truncated or longer datagram, is not accepted" {
+    let r = rig(0, false)
+    feed(mut r, 0)
+    feed(mut r, 1)
+    assert r.ch[0].poll(r.now, mut r.out)
+    let m1 = r.out.view_of().to_vec()
+    let waiting_responder = r.ch[1].clone()
+    let waiting_initiator = r.ch[0].clone()
+    assert hear(mut r, 1, m1) == Heard.Reply
+    let m2 = r.reply.view_of().to_vec()
+    let pending_responder = r.ch[1].clone()
+    assert hear(mut r, 0, m2) == Heard.Linked
+    let first = data_from(mut r, 0, b"first")
+    let second = data_from(mut r, 0, b"second")
+    tamper(waiting_responder, m1, r.now)
+    tamper(waiting_initiator, m2, r.now)
+    // A responder holding keys it has not seen proof of, and one that has.
+    tamper(pending_responder, first, r.now)
+    assert hear(mut r, 1, first) == Heard.Data
+    tamper(r.ch[1].clone(), second, r.now)
+    let back = data_from(mut r, 1, b"back")
+    tamper(r.ch[0].clone(), back, r.now)
+}
+
+test "garbage does not disturb a live session or a handshake in progress" {
+    let r = rig(0, false)
+    feed(mut r, 0)
+    feed(mut r, 1)
+    assert r.ch[0].poll(r.now, mut r.out)
+    let m1 = r.out.view_of().to_vec()
+    // A forged message 2 does not cost the initiator the handshake it pretends to answer.
+    let forged = m1.clone()
+    forged[0] = 2
+    assert hear(mut r, 0, forged) == Heard.Nothing
+    assert hear(mut r, 1, m1) == Heard.Reply
+    let m2 = r.reply.view_of().to_vec()
+    let bad = m2.clone()
+    bad[40] = bad[40] ^ 0x80
+    assert hear(mut r, 0, bad) == Heard.Nothing
+    assert hear(mut r, 0, m2) == Heard.Linked
+    let first = data_from(mut r, 0, b"first")
+    assert hear(mut r, 1, first) == Heard.Data
+    // Now live. Throw everything at both ends.
+    let live = data_from(mut r, 1, b"live")
+    for n in 0..60u64 {
+        let junk = std.bytes.Bytes.new()
+        for i in 0..n { junk.push_byte((i * 7 + n).to_u8()) }
+        for t in 0..6u8 {
+            let j = junk.view_of().to_vec()
+            if j.len() > 0 { j[0] = t }
+            assert !accepted(hear(mut r, 0, j))
+            assert !accepted(hear(mut r, 1, j))
+        }
+    }
+    for n in 0..live.len() { assert !accepted(hear(mut r, 0, live[0..n])) }
+    for n in 0..m1.len() { assert !accepted(hear(mut r, 1, m1[0..n])) }
+    // A counter at the very top is refused without trouble.
+    let top = live.clone()
+    std.bytes.store_u64_le_slice(mut top, 1, std.u64.MAX)
+    assert hear(mut r, 0, top) == Heard.Nothing
+    std.bytes.store_u64_le_slice(mut top, 1, std.u64.MAX - 1)
+    assert hear(mut r, 0, top) == Heard.Nothing
+    // And the session is as it was.
+    assert hear(mut r, 0, live) == Heard.Data
+    let more = data_from(mut r, 0, b"more")
+    assert hear(mut r, 1, more) == Heard.Data
+}
+
+/// A computer that is not the peer, with the given role towards `against`.
+priv fn stranger(initiator: bool, against: [u8; 32]) -> Channel {
+    for n in 100..200u8 {
+        let c = Channel.new(secret(n), noise.public(against))
+        if (c.role == Role.Initiator) == initiator { return c }
+    }
+    assert false
+    Channel.new(secret(100), noise.public(against))
+}
+
+test "a stranger's handshake is refused once, and only until a session starts" {
+    let r = rig(0, false)
+    let (_, b) = keys()
+    let eve = stranger(true, b)
+    let eve2 = stranger(true, b)
+    feed(mut r, 1)
+    let (ek, ek2) = (secret(201), secret(202))
+    eve.stock(ek)
+    eve2.stock(ek2)
+    assert eve.poll(r.now, mut r.out)
+    let hers = r.out.view_of().to_vec()
+    assert hear(mut r, 1, hers) == Heard.Refused
+    assert r.ch[1].seal(HELLO, mut r.out) == false
+    // Said once, however many ask.
+    assert hear(mut r, 1, hers) == Heard.Nothing
+    assert eve2.poll(r.now, mut r.out)
+    let hers2 = r.out.view_of().to_vec()
+    assert hear(mut r, 1, hers2) == Heard.Nothing
+    // The real peer gets through all that, and the responder says so again after the next stranger.
+    connect(mut r)
+    assert r.ch[1].seal(HELLO, mut r.out)
+    eve.stock(secret(203))
+    r.now += 10_000_000
+    assert eve.poll(r.now, mut r.out)
+    let again = r.out.view_of().to_vec()
+    feed(mut r, 1)
+    assert hear(mut r, 1, again) == Heard.Refused
+    // The live session never noticed.
+    let ok = data_from(mut r, 0, b"still here")
+    assert hear(mut r, 1, ok) == Heard.Data
+}
+
+test "a peer with the wrong key never gets a session in either direction" {
+    let r = rig(0, false)
+    let (a, b) = keys()
+    // As an initiator talking to our responder, and as a responder answering our initiator.
+    let eve_initiator = stranger(true, b)
+    let eve_responder = stranger(false, a)
+    feed(mut r, 0)
+    feed(mut r, 1)
+    eve_initiator.stock(secret(210))
+    eve_responder.stock(secret(211))
+    assert eve_initiator.poll(r.now, mut r.out)
+    let into_responder = r.out.view_of().to_vec()
+    assert hear(mut r, 1, into_responder) == Heard.Refused
+    assert r.ch[0].poll(r.now, mut r.out)
+    let into_eve = r.out.view_of().to_vec()
+    let (plain, reply) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    assert eve_responder.receive(into_eve, r.now, mut plain, mut reply) == Heard.Refused
+    assert reply.is_empty()
+    assert !r.ch[1].seal(HELLO, mut r.out)
+    assert !eve_responder.seal(HELLO, mut r.out)
+}
+
+test "at the top of the counter space nothing is sent" {
+    let r = rig(0, false)
+    connect(mut r)
+    let cur = r.ch[0].current ?? Session { send: [0; 32], recv: [0; 32] }
+    r.ch[0].current = .Some(Session { next: std.u64.MAX - 1, ..cur })
+    assert r.ch[0].seal(b"last", mut r.out)
+    assert !r.ch[0].seal(b"never", mut r.out) && r.out.is_empty()
+}

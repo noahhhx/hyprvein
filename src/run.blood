@@ -16,6 +16,10 @@ priv const OFFLINE_US: u64 = 3_000_000
 pub struct Node {
     s: native.Session
     edge: Edge
+    /// The computer we share with, as written in the `peers` file.
+    peer: str
+    /// Everything on the network goes through this: sealed going out, opened coming in.
+    chan: Channel
     span: Span = Span {}
     ready: bool = false
     /// Our barrier is on, so pushing the edge crosses.
@@ -42,6 +46,8 @@ pub struct Node {
     greeted: u64 = 0
     dirty: bool = false
     out: std.bytes.Bytes
+    /// What `out` becomes once sealed, and what goes on the wire.
+    sealed: std.bytes.Bytes
     ops: Vec<wire.Input> = []
     /// Ask for an ack on every packet and collect round trips.
     stats: bool = false
@@ -50,9 +56,21 @@ pub struct Node {
     rtt: Vec<u64> = []
 }
 
+/// Seal the packet in `n.out` and send it. Without a session there is nothing to send under.
+priv fn transmit(mut n: Node) needs { native.Shim } {
+    if n.chan.seal(n.out, mut n.sealed) { native.Shim.send(n.s, n.sealed) }
+}
+
 priv fn send_head(mut n: Node, head: wire.Head) needs { native.Shim } {
     wire.encode(head, [], mut n.out)
-    native.Shim.send(n.s, n.out)
+    transmit(mut n)
+}
+
+/// Keep the channel stocked with random bytes for its next ephemeral key.
+priv fn restock(mut n: Node) needs { std.sys.Random } fails { Failed } {
+    if !n.chan.hungry() { return }
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail Failed { why: "cannot get random bytes" } }
+    n.chan.stock(pairing.key_of(bytes))
 }
 
 priv fn put(n: Node, kind: u32, code: u32, down: bool) needs { native.Shim } {
@@ -206,6 +224,7 @@ priv fn on_input(mut n: Node, head: wire.Head, data: [u8], now: u64) needs { nat
     if head.flags & wire.WANT_ACK != 0 { n.owe_ack = true }
 }
 
+/// A packet from the other computer that authenticated.
 priv fn on_packet(mut n: Node, data: [u8]) needs { native.Shim, std.sys.Stdio } fails { Failed } {
     let .Some(head) = wire.decode(data) else { return }
     let now = native.Shim.now_us()
@@ -233,11 +252,32 @@ priv fn on_packet(mut n: Node, data: [u8]) needs { native.Shim, std.sys.Stdio } 
     }
 }
 
+/// A datagram from the network: the channel opens it, answers it, or drops it.
+priv fn on_datagram(mut n: Node, data: [u8], mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes) needs { native.Shim, std.sys.Stdio, std.sys.Random } fails { Failed } {
+    restock(mut n)?
+    let now = native.Shim.now_us()
+    let heard = n.chan.receive(data, now, mut plain, mut reply)
+    if heard == Heard.Data {
+        on_packet(mut n, plain)?
+    } else if heard == Heard.Reply {
+        native.Shim.send(n.s, reply)
+    } else if heard == Heard.Linked {
+        // A new session: say hello under it at once, so the other side switches to it too.
+        n.heard = now
+        n.greeted = now
+        send_head(mut n, wire.Head { kind: wire.HELLO })
+    } else if heard == Heard.Refused {
+        say("refused a connection from ${n.peer}: pair the two computers again")?
+    }
+}
+
 priv fn online(n: Node, now: u64) -> bool { n.heard > 0 && now - n.heard < OFFLINE_US }
 
 /// Send what is due and notice silence.
-priv fn tick(mut n: Node) needs { native.Shim, std.sys.Stdio } fails { Failed } {
+priv fn tick(mut n: Node) needs { native.Shim, std.sys.Stdio, std.sys.Random } fails { Failed } {
     let now = native.Shim.now_us()
+    restock(mut n)?
+    if n.chan.poll(now, mut n.sealed) { native.Shim.send(n.s, n.sealed) }
     if n.tx.flush(now) { n.dirty = true }
     if n.tx.active {
         let last = if n.heard > n.since { n.heard } else { n.since }
@@ -249,7 +289,7 @@ priv fn tick(mut n: Node) needs { native.Shim, std.sys.Stdio } fails { Failed } 
             n.tx.packet(n.stats || !n.dirty || now - last > QUIET_US, mut n.out)
             // Stamped first, so round trips include the send itself.
             n.sent = native.Shim.now_us()
-            native.Shim.send(n.s, n.out)
+            transmit(mut n)
         }
     }
     n.dirty = false
@@ -295,20 +335,40 @@ priv fn quit(mut n: Node) needs { native.Shim } fails { Failed } {
     native.Shim.close(n.s)
 }
 
+/// Who we are and who `peer` is, from the files `hyprvein pair` left in `place`.
+priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.sys.Fs } fails { Failed } {
+    let theirs = keys.peer_key(place, peer) catch { keys.Problem { why } => fail Failed { why } }
+    let .Some(key) = theirs else {
+        let ip = peer.text()
+        fail Failed { why: "not paired with $ip: run \"hyprvein pair $ip\" here and \"hyprvein pair\" with this computer's address on the other" }
+    }
+    let secret = keys.private_key(place) catch { keys.Problem { why } => fail Failed { why } }
+    Channel.new(secret, key)
+}
+
 /// Share the mouse and keyboard with `peer` through `edge` until Hyprland goes away or we are told to stop.
-priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shim, std.sys.Stdio } fails { Failed } {
+priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shim, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random } fails { Failed } {
+    let ip = std.sys.Ipv4Addr.parse(peer) catch { _ => fail Failed { why: "bad address: $peer (use four numbers, like 192.168.1.20)" } }
+    // Before Hyprland is touched: an unpaired computer fails here.
+    let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
+    let chan = open_channel(place, ip)?
     let s = open(edge)?
     provide { std.mem.Arena } {
-        let ip = std.ffi.CStr.from_str(peer) catch { _ => fail Failed { why: "bad address: $peer" } }
-        if native.Shim.connect(s, ip, PORT) < 0 {
+        let addr = std.ffi.CStr.from_str(ip.text()) catch { _ => fail Failed { why: "bad address: $peer" } }
+        if native.Shim.connect(s, addr, PORT) < 0 {
             fail Failed { why: "cannot use UDP port $PORT with $peer (is hyprvein already running?)" }
         }
     }
     // Asked now only to turn on what key capture needs before the first crossing.
     let _ = native.Shim.locks(s)
-    let n = Node { s, edge, stats, out: std.bytes.Bytes.with_capacity(wire.MAX_PACKET) }
+    let n = Node {
+        s, edge, chan, stats, peer: ip.text()
+        out: std.bytes.Bytes.with_capacity(wire.MAX_PACKET)
+        sealed: std.bytes.Bytes.with_capacity(wire.MAX_PACKET + OVERHEAD)
+    }
+    let (plain, reply) = (std.bytes.Bytes.with_capacity(wire.MAX_PACKET), std.bytes.Bytes.with_capacity(HANDSHAKE))
     let ev = native.Event {}
-    let buf: [u8; 1072] = [0; 1072]
+    let buf: [u8; 1097] = [0; 1097]
     while true {
         let got = native.Shim.wait(s, patience(n), spin)
         check(got)?
@@ -320,7 +380,7 @@ priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Shi
             loop {
                 let len = native.Shim.recv(s, mut buf).to_u64()
                 if len == 0 { break }
-                on_packet(mut n, buf[0..len])?
+                on_datagram(mut n, buf[0..len], mut plain, mut reply)?
             }
             inject(mut n)?
             if n.owe_ack {

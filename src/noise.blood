@@ -1,0 +1,192 @@
+/// `Noise_KK_25519_ChaChaPoly_SHA256`, exactly as published at noiseprotocol.org. Pure: the
+/// caller brings the ephemeral keys and does the sending.
+///
+///   -> s          (both sides know both static keys beforehand)
+///   <- s
+///   ...
+///   -> e, es, ss
+///   <- e, ee, se
+///
+/// `std.crypto` is unaudited.
+namespace hyprvein.noise
+
+pub const PROTOCOL: str = "Noise_KK_25519_ChaChaPoly_SHA256"
+/// Mixed into every handshake, so a handshake for something else never fits.
+pub const PROLOGUE: [u8; 10] = b"hyprvein 1"
+pub const KEY: u64 = 32
+pub const TAG: u64 = 16
+/// The counter that Noise keeps back for rekeying, so it is never used.
+pub const LAST: u64 = std.u64.MAX
+
+/// The message did not authenticate, or was cut short, or its key was a point of low order.
+@derive(Copy)
+pub struct Bad {}
+
+/// The two directions of a finished handshake. `hash` is the handshake hash.
+pub struct Keys {
+    pub send: [u8; 32]
+    pub recv: [u8; 32]
+    pub hash: [u8; 32]
+}
+
+/// A handshake that has sent message 1 and waits for message 2.
+pub struct Initiating {
+    sym: Sym
+    s: [u8; 32]
+    e: [u8; 32]
+}
+
+/// SymmetricState and CipherState: the chaining key `ck`, the hash `h`, and the key `k` with its counter `n`.
+pub struct Sym {
+    h: [u8; 32]
+    ck: [u8; 32]
+    k: Option<[u8; 32]>
+    n: u64
+}
+
+/// The public key for private key `s`.
+pub fn public(s: [u8; 32]) -> [u8; 32] { std.crypto.x25519_public(s) }
+
+priv fn array(d: [u8]) -> [u8; 32] requires d.len() >= 32 {
+    let k: [u8; 32] = [0; 32]
+    for i in 0..32 { k[i] = d[i] }
+    k
+}
+
+priv fn dh(s: [u8; 32], p: [u8; 32]) -> [u8; 32] fails { Bad } {
+    std.crypto.x25519_shared(s, p) catch { _ => fail Bad {} }
+}
+
+/// `HKDF(ck, ikm, 2)` of the Noise spec, built from HMAC alone.
+priv fn hkdf2(ck: [u8; 32], ikm: [u8]) -> ([u8; 32], [u8; 32]) {
+    let temp = std.crypto.hmac_sha256(ck, ikm)
+    let one: [u8; 1] = [1]
+    let o1 = std.crypto.hmac_sha256(temp, one)
+    let b = std.bytes.Bytes.with_capacity(33)
+    b.push_bytes(o1)
+    b.push_byte(2)
+    (o1, std.crypto.hmac_sha256(temp, b))
+}
+
+/// The 12-byte nonce of ChaChaPoly in Noise: four zero bytes, then `n` little-endian.
+pub fn nonce(n: u64) -> [u8; 12] {
+    let r: [u8; 12] = [0; 12]
+    std.bytes.store_u64_le_slice(mut r, 4, n)
+    r
+}
+
+/// `ciphertext || tag` of `plain` under `key` and counter `n`, appended to `out`.
+pub fn seal(key: [u8; 32], n: u64, aad: [u8], plain: [u8], mut out: std.bytes.Bytes) fails { Bad } {
+    if n == LAST { fail Bad {} }
+    std.crypto.chacha20_poly1305_seal(key, nonce(n), aad, plain, mut out) catch { _ => fail Bad {} }
+}
+
+/// The plaintext of `sealed`, appended to `out`; `out` is left alone when it does not authenticate.
+pub fn open(key: [u8; 32], n: u64, aad: [u8], sealed: [u8], mut out: std.bytes.Bytes) fails { Bad } {
+    if n == LAST || sealed.len() < TAG { fail Bad {} }
+    std.crypto.chacha20_poly1305_open(key, nonce(n), aad, sealed, mut out) catch { _ => fail Bad {} }
+}
+
+priv fn mix_hash(mut y: Sym, data: [u8]) {
+    let b = std.bytes.Bytes.with_capacity(KEY + data.len())
+    b.push_bytes(y.h)
+    b.push_bytes(data)
+    y.h = std.crypto.sha256(b)
+}
+
+priv fn mix_key(mut y: Sym, ikm: [u8]) {
+    let (ck, k) = hkdf2(y.ck, ikm)
+    y.ck = ck
+    y.k = .Some(k)
+    y.n = 0
+}
+
+priv fn encrypt_and_hash(mut y: Sym, plain: [u8], mut out: std.bytes.Bytes) fails { Bad } {
+    let start = out.len()
+    if y.k is .Some(k) {
+        seal(k, y.n, y.h, plain, mut out)?
+        y.n += 1
+    } else {
+        out.push_bytes(plain)
+    }
+    mix_hash(mut y, out.view_range(start, out.len()))
+}
+
+priv fn decrypt_and_hash(mut y: Sym, sealed: [u8], mut out: std.bytes.Bytes) fails { Bad } {
+    if y.k is .Some(k) {
+        open(k, y.n, y.h, sealed, mut out)?
+        y.n += 1
+    } else {
+        out.push_bytes(sealed)
+    }
+    mix_hash(mut y, sealed)
+}
+
+/// `Initialize` with the prologue and both static keys, initiator's first.
+priv fn start(prologue: [u8], initiator: [u8; 32], responder: [u8; 32]) -> Sym {
+    let name = std.bytes.of_str(PROTOCOL)
+    let h: [u8; 32] = if name.len() <= KEY {
+        let h0: [u8; 32] = [0; 32]
+        for i in 0..name.len() { h0[i] = name[i] }
+        h0
+    } else {
+        std.crypto.sha256(name)
+    }
+    let y = Sym { h, ck: h, k: .None, n: 0 }
+    mix_hash(mut y, prologue)
+    mix_hash(mut y, initiator)
+    mix_hash(mut y, responder)
+    y
+}
+
+/// `Split`: the initiator sends with the first key, the responder with the second.
+priv fn split(y: Sym, initiator: bool) -> Keys {
+    let (a, b) = hkdf2(y.ck, [])
+    if initiator { Keys { send: a, recv: b, hash: y.h } } else { Keys { send: b, recv: a, hash: y.h } }
+}
+
+/// Write message 1 (`e, es, ss` and `payload`) to `out`, as the initiator with static key `s`
+/// who knows the responder's public key `rs`. `e` must be fresh and random.
+pub fn initiate(prologue: [u8], s: [u8; 32], rs: [u8; 32], e: [u8; 32], payload: [u8], mut out: std.bytes.Bytes) -> Initiating fails { Bad } {
+    let y = start(prologue, public(s), rs)
+    let e_pub = public(e)
+    out.push_bytes(e_pub)
+    mix_hash(mut y, e_pub)
+    mix_key(mut y, dh(e, rs)?)
+    mix_key(mut y, dh(s, rs)?)
+    encrypt_and_hash(mut y, payload, mut out)?
+    Initiating { sym: y, s, e }
+}
+
+/// Read message 2 (`e, ee, se`) of the handshake `i` started, appending its payload to `payload`.
+pub fn Initiating.finish(move i: Initiating, msg: [u8], mut payload: std.bytes.Bytes) -> Keys fails { Bad } {
+    if msg.len() < KEY + TAG { fail Bad {} }
+    let (e, s) = (i.e, i.s)
+    let y = i.sym
+    let re = array(msg)
+    mix_hash(mut y, re)
+    mix_key(mut y, dh(e, re)?)
+    mix_key(mut y, dh(s, re)?)
+    decrypt_and_hash(mut y, msg[32..], mut payload)?
+    split(y, true)
+}
+
+/// Read message 1 as the responder with static key `s` who knows the initiator's public key `rs`,
+/// appending its payload to `payload`, and write message 2 (`e, ee, se` and `reply`) to `out`.
+/// `e` must be fresh and random. Nothing is written to `out` when message 1 is refused.
+pub fn respond(prologue: [u8], s: [u8; 32], rs: [u8; 32], e: [u8; 32], msg: [u8], mut payload: std.bytes.Bytes, reply: [u8], mut out: std.bytes.Bytes) -> Keys fails { Bad } {
+    if msg.len() < KEY + TAG { fail Bad {} }
+    let y = start(prologue, rs, public(s))
+    let re = array(msg)
+    mix_hash(mut y, re)
+    mix_key(mut y, dh(s, re)?)
+    mix_key(mut y, dh(s, rs)?)
+    decrypt_and_hash(mut y, msg[32..], mut payload)?
+    let e_pub = public(e)
+    out.push_bytes(e_pub)
+    mix_hash(mut y, e_pub)
+    mix_key(mut y, dh(e, re)?)
+    mix_key(mut y, dh(e, rs)?)
+    encrypt_and_hash(mut y, reply, mut out)?
+    split(y, false)
+}

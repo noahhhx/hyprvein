@@ -1,0 +1,41 @@
+namespace hyprvein
+
+priv const KEY_B: str = "6bc3822a2aa7f4e6981d6538692b3cdf3e6df9eea6ed269eb41d93c22757b75a"
+
+priv fn key_b() -> [u8; 32] {
+    let v: Vec<u8> = std.enc.hex_decode_vec(KEY_B) ?? []
+    pairing.key_of(v)
+}
+
+priv fn ip(s: str) -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.parse(s) ?? std.sys.Ipv4Addr.UNSPECIFIED }
+
+priv fn reason(r: Result<Channel, Failed>) -> str {
+    match r {
+        .Err(f) => f.why.clone()
+        .Ok(_) => ""
+    }
+}
+
+test "sharing with a computer we never paired with fails and says how to pair" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("state")?
+        keys.ensure_dir(d)?
+        // No key, no peers.
+        let first = reason(try open_channel(d, ip("10.0.0.2")))
+        assert first.contains("not paired with 10.0.0.2") && first.contains("hyprvein pair 10.0.0.2")
+        // Paired with someone else is not paired with this one.
+        let secret = keys.private_key_or_new(d)?
+        keys.save_peer(d, ip("10.0.0.3"), key_b())?
+        let second = reason(try open_channel(d, ip("10.0.0.2")))
+        assert second.contains("not paired with 10.0.0.2")
+        // The paired one gets a channel to the key it proved, as the role its key says.
+        keys.save_peer(d, ip("10.0.0.2"), key_b())?
+        let c = open_channel(d, ip("10.0.0.2"))?
+        assert c.peer == key_b() && c.s == secret
+        // A damaged file is its own error, not "not paired".
+        std.sys.Fs.write(std.path.join(d, "peers"), std.bytes.of_str("junk\n"))?
+        assert reason(try open_channel(d, ip("10.0.0.2"))).contains("peers")
+    }
+}

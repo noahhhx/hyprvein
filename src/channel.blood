@@ -1,0 +1,203 @@
+/// One computer's end of the encrypted link to its paired peer. Pure: the caller brings the
+/// time, the ephemeral keys and the datagrams, and does the sending.
+///
+/// Every datagram starts with its type. Type 4 is the pairing command's and never reaches here.
+///
+///   1  `-> e, es, ss` of a Noise KK handshake (48 bytes)
+///   2  `<- e, ee, se` (48 bytes)
+///   3  counter u64 little-endian, then ChaCha20-Poly1305 of one `wire` packet
+///
+/// The computer with the lower static public key starts handshakes. Whoever hears a message 1
+/// answers it but keeps its old keys, since message 1 can be a replay, and trades up only when
+/// a packet authenticates under the new ones. The inner protocol already tolerates loss and
+/// reordering, so a packet is simply dropped unless its counter is higher than any accepted.
+namespace hyprvein
+
+priv const FIRST: u8 = 1
+priv const SECOND: u8 = 2
+priv const DATA: u8 = 3
+/// The type and counter before, and the tag after, a sealed packet.
+pub const OVERHEAD: u64 = 25
+/// A whole handshake datagram, with no payload: type, ephemeral key and tag.
+pub const HANDSHAKE: u64 = 49
+/// A silent peer this long is gone, and the initiator starts a handshake.
+priv const SILENT_US: u64 = 1_500_000
+/// Until something authentic arrives, a new handshake this often.
+priv const ASK_US: u64 = 1_000_000
+
+@derive(Copy, Eq)
+pub enum Role {
+    Initiator
+    Responder
+}
+
+/// Keys for one direction each, and the counters that go with them.
+pub struct Session {
+    send: [u8; 32]
+    recv: [u8; 32]
+    /// The counter of our next packet.
+    next: u64 = 0
+    /// The highest counter accepted, which only moves after the packet authenticated.
+    top: Option<u64> = .None
+}
+
+/// What a received datagram came to.
+@derive(Copy, Eq)
+pub enum Heard {
+    /// Dropped: not ours, not authentic, or old.
+    Nothing
+    /// The packet is in `plain`.
+    Data
+    /// A message 2 is in `reply` for the peer.
+    Reply
+    /// A new session is ready. Send something at once so the peer can switch to it too.
+    Linked
+    /// A message 1 did not authenticate. Said once, until the next session.
+    Refused
+}
+
+pub struct Channel {
+    /// Our static private key, and the peer's public key.
+    s: [u8; 32]
+    peer: [u8; 32]
+    role: Role
+    current: Option<Session> = .None
+    /// The responder's session from the last message 1, not yet proved by a packet.
+    pending: Option<Session> = .None
+    /// The initiator's last message 1, whose answer would complete it.
+    asking: Option<noise.Initiating> = .None
+    asked: Option<u64> = .None
+    /// When something authentic last arrived.
+    heard: Option<u64> = .None
+    /// Fresh random bytes for the next ephemeral key; each is used once.
+    spare: Option<[u8; 32]> = .None
+    /// A message 1 was refused and said so.
+    refusing: bool = false
+}
+
+/// A channel to the peer with public key `peer`, who is the initiator if its key is higher.
+pub fn Channel.new(s: [u8; 32], peer: [u8; 32]) -> Channel {
+    let role = if std.bytes.cmp(noise.public(s), peer) == std.Ordering.Less { Role.Initiator } else { Role.Responder }
+    Channel { s, peer, role }
+}
+
+/// The channel needs `stock` before it can start or answer a handshake.
+pub fn Channel.hungry(c: Channel) -> bool { c.spare.is_none() }
+
+/// Give the channel fresh random bytes for one ephemeral key.
+pub fn Channel.stock(mut c: Channel, fresh: [u8; 32]) { c.spare = .Some(fresh) }
+
+priv fn since(now: u64, then: u64) -> u64 { if now > then { now - then } else { 0 } }
+
+/// A counter nobody has used with these keys yet.
+priv fn fresh(s: Session, counter: u64) -> bool {
+    if counter == noise.LAST { return false }
+    if s.top is .Some(top) { counter > top } else { true }
+}
+
+/// Seal `plain` as a packet for the peer, replacing `out`. `false` and nothing to send without a session.
+pub fn Channel.seal(mut c: Channel, plain: [u8], mut out: std.bytes.Bytes) -> bool {
+    out.clear()
+    let .Some(cur) = c.current.clone() else { return false }
+    out.push_byte(DATA)
+    out.push_u64_le(cur.next)
+    if (try noise.seal(cur.send, cur.next, [], plain, mut out)).is_err() {
+        out.clear()
+        return false
+    }
+    c.current = .Some(Session { next: cur.next + 1, ..cur })
+    true
+}
+
+/// A message 1 to send when the peer has been silent, replacing `out`: only the initiator does
+/// this, at once at first and then every `ASK_US`, and every one has a new ephemeral key.
+pub fn Channel.poll(mut c: Channel, now: u64, mut out: std.bytes.Bytes) -> bool {
+    if c.role != .Initiator { return false }
+    if c.heard is .Some(h) && since(now, h) < SILENT_US { return false }
+    if c.asked is .Some(a) && since(now, a) < ASK_US { return false }
+    let .Some(e) = c.spare else { return false }
+    out.clear()
+    out.push_byte(FIRST)
+    let i = noise.initiate(noise.PROLOGUE, c.s, c.peer, e, [], mut out) catch {
+        noise.Bad {} => {
+            out.clear()
+            return false
+        }
+    }
+    c.asking = .Some(i)
+    c.asked = .Some(now)
+    c.spare = .None
+    true
+}
+
+/// Take in a datagram. A packet's plaintext lands in `plain`, a reply for the peer in `reply`.
+pub fn Channel.receive(mut c: Channel, data: [u8], now: u64, mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes) -> Heard {
+    plain.clear()
+    reply.clear()
+    if data.len() == 0 { return .Nothing }
+    if data[0] == DATA {
+        on_data(mut c, data, now, mut plain)
+    } else if data[0] == FIRST {
+        on_first(mut c, data, mut reply)
+    } else if data[0] == SECOND {
+        on_second(mut c, data, now)
+    } else {
+        .Nothing
+    }
+}
+
+priv fn unseal(s: Session, counter: u64, sealed: [u8], mut plain: std.bytes.Bytes) -> Option<Session> {
+    if !fresh(s, counter) { return .None }
+    if (try noise.open(s.recv, counter, [], sealed, mut plain)).is_err() { return .None }
+    .Some(Session { top: .Some(counter), ..s })
+}
+
+priv fn on_data(mut c: Channel, data: [u8], now: u64, mut plain: std.bytes.Bytes) -> Heard {
+    if data.len() < OVERHEAD { return .Nothing }
+    let counter = std.bytes.load_u64_le(data, 1)
+    let sealed = data[9..]
+    if c.current.clone() is .Some(cur) && unseal(cur, counter, sealed, mut plain) is .Some(moved) {
+        c.current = .Some(moved)
+        c.heard = .Some(now)
+        return .Data
+    }
+    if c.pending.clone() is .Some(p) && unseal(p, counter, sealed, mut plain) is .Some(moved) {
+        c.current = .Some(moved)
+        c.pending = .None
+        c.heard = .Some(now)
+        c.refusing = false
+        return .Data
+    }
+    .Nothing
+}
+
+priv fn on_first(mut c: Channel, data: [u8], mut reply: std.bytes.Bytes) -> Heard {
+    if c.role != .Responder || data.len() != HANDSHAKE { return .Nothing }
+    let .Some(e) = c.spare else { return .Nothing }
+    let said = std.bytes.Bytes.new()
+    reply.push_byte(SECOND)
+    let keys = noise.respond(noise.PROLOGUE, c.s, c.peer, e, data[1..], mut said, [], mut reply) catch {
+        noise.Bad {} => {
+            reply.clear()
+            if c.refusing { return .Nothing }
+            c.refusing = true
+            return .Refused
+        }
+    }
+    c.pending = .Some(Session { send: keys.send, recv: keys.recv })
+    c.spare = .None
+    .Reply
+}
+
+priv fn on_second(mut c: Channel, data: [u8], now: u64) -> Heard {
+    if c.role != .Initiator || data.len() != HANDSHAKE { return .Nothing }
+    // A forged message 2 must not cost us the handshake it pretends to answer.
+    let .Some(i) = c.asking.clone() else { return .Nothing }
+    let said = std.bytes.Bytes.new()
+    let keys = i.finish(data[1..], mut said) catch { noise.Bad {} => return .Nothing }
+    c.current = .Some(Session { send: keys.send, recv: keys.recv })
+    c.asking = .None
+    c.heard = .Some(now)
+    c.refusing = false
+    .Linked
+}

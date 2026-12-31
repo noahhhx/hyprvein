@@ -13,7 +13,7 @@ priv const USAGE: str = """
     pair   run it on both computers, each naming the other. Each shows a code: answer y if they match.
     share  pushing the cursor through EDGE (left, right, top or bottom) moves it to PEER_IP.
            The keyboard follows the cursor. Ctrl+Super+Escape brings the cursor back.
-           Input is NOT encrypted yet: only use it on a network you trust.
+           Pair the two computers first. Everything on the network is encrypted and authenticated.
     bench  time N motions on this computer: virtual mouse -> Hyprland -> capture
     spin   poll without sleeping: lower latency, one busy core
     stats  print round-trip times to the peer
