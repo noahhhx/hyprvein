@@ -1,0 +1,124 @@
+namespace hyprvein
+
+/// Deliver `out` to `r`; ack back to `s` unless `lose_ack`.
+priv fn deliver(mut s: Sender, mut r: Receiver, out: std.bytes.Bytes, lose_ack: bool, mut ops: Vec<wire.Input>) {
+    let data: [u8] = out.view_of()
+    if wire.decode(data) is .Some(head) {
+        r.apply(head, data, mut ops)
+        if !lose_ack { s.on_ack(wire.Head { kind: wire.ACK, epoch: head.epoch, seq: head.seq, along: r.applied }) }
+    }
+}
+
+test "rejects malformed packets" {
+    let out = std.bytes.Bytes.new()
+    wire.encode(wire.Head { kind: wire.HELLO }, [], mut out)
+    assert wire.decode(out).is_some()
+    assert wire.decode(out.view_of()[0..47]).is_none()
+    out.push_byte(0)
+    assert wire.decode(out).is_none()
+    assert wire.decode(b"not ours").is_none()
+}
+
+test "round trips negative motion and events" {
+    let out = std.bytes.Bytes.new()
+    let e = wire.Input { kind: 6, code: 272, x: -5, y: 9, a: -1, b: 3 }
+    let head = wire.Head { kind: wire.INPUT, count: 1, epoch: 7, seq: 2, along: 9, x: -256, y: 512, first: 4 }
+    wire.encode(head, [e], mut out)
+    assert wire.decode(out) == Option.Some(head)
+    assert wire.event(out, 0) == e
+}
+
+test "the next packet makes up for lost motion" {
+    let s = Sender {}
+    let r = Receiver {}
+    let ops: Vec<wire.Input> = []
+    let out = std.bytes.Bytes.new()
+    s.start(1, 0)
+    r.start(1)
+    s.motion(10.0, 1.0)
+    s.packet(false, mut out)
+    s.motion(-2.5, 1.0)
+    s.packet(false, mut out)
+    deliver(mut s, mut r, out, false, mut ops)
+    assert ops.len() == 1
+    assert ops[0].a == 1920 && ops[0].b == 512
+    assert !s.pending()
+}
+
+test "heavy loss still delivers every click once, in order, in place" {
+    let s = Sender {}
+    let r = Receiver {}
+    let ops: Vec<wire.Input> = []
+    let out = std.bytes.Bytes.new()
+    s.start(1, 0)
+    r.start(1)
+    for i in 0u32..400 {
+        s.motion(1.0, 0.0)
+        if i % 4 == 0 { s.event(native.BUTTON, 272, if i % 8 == 0 { 1 } else { 0 }, 0) }
+        s.packet(false, mut out)
+        // Two packets in three vanish, and so do half the acks.
+        if i % 3 == 0 { deliver(mut s, mut r, out, i % 2 == 0, mut ops) }
+    }
+    while s.pending() {
+        s.packet(true, mut out)
+        deliver(mut s, mut r, out, false, mut ops)
+    }
+    assert r.x == 400 * 256
+    let clicks = ops.filter { o => o.kind == native.BUTTON }
+    assert clicks.len() == 100
+    for i in 0..clicks.len() {
+        assert clicks[i].x == (i.to_i64() * 4 + 1) * 256
+        assert (clicks[i].a != 0) == (i % 2 == 0)
+    }
+    assert r.held.len() == 0
+}
+
+test "a duplicate or late packet changes nothing" {
+    let s = Sender {}
+    let r = Receiver {}
+    let ops: Vec<wire.Input> = []
+    let old = std.bytes.Bytes.new()
+    let new = std.bytes.Bytes.new()
+    s.start(1, 0)
+    r.start(1)
+    s.motion(5.0, 0.0)
+    s.event(native.SCROLL, 1, 0, 3840)
+    s.packet(false, mut old)
+    s.motion(5.0, 0.0)
+    s.packet(false, mut new)
+    deliver(mut s, mut r, new, true, mut ops)
+    let before = ops.len()
+    deliver(mut s, mut r, old, true, mut ops)
+    deliver(mut s, mut r, new, true, mut ops)
+    assert ops.len() == before
+    assert r.x == 2560
+}
+
+test "ending a crossing releases held buttons" {
+    let s = Sender {}
+    let r = Receiver {}
+    let ops: Vec<wire.Input> = []
+    let out = std.bytes.Bytes.new()
+    s.start(1, 0)
+    r.start(1)
+    s.event(native.BUTTON, 273, 0, 0)
+    s.event(native.BUTTON, 272, 1, 0)
+    s.packet(false, mut out)
+    deliver(mut s, mut r, out, false, mut ops)
+    assert ops.len() == 1
+    r.stop(mut ops)
+    assert ops.len() == 2
+    assert ops[1].code == 272 && ops[1].a == 0
+}
+
+test "a drag that began before the crossing is owed here, not sent" {
+    let s = Sender {}
+    s.start(1, 0)
+    s.button(272, false)
+    assert s.events.len() == 0
+    assert s.owed == [272]
+    s.button(272, true)
+    s.button(272, false)
+    assert s.events.len() == 2
+    assert s.owed.len() == 1
+}

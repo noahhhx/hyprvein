@@ -1,0 +1,106 @@
+/// Packets between two computers. Little-endian, fixed offsets, one datagram each.
+///
+///   0 magic u32 | 4 kind u8, flags u8, event count u16 | 8 epoch u64
+///   16 seq u32 | 20 u32: `along` (Input, Return) or last event applied (Ack)
+///   24 x i64 | 32 y i64 | 40 first event's number u32, zero u32 | 48 events, 32 bytes each
+///
+/// An epoch is one crossing. `x` and `y` are the total motion since it began, in 1/256 px, so a
+/// packet makes up for any motion lost before it. Events repeat in every packet until acked.
+namespace hyprvein.wire
+
+pub const MAGIC: u32 = 0x3156_5948
+pub const HEADER: u64 = 48
+pub const EVENT: u64 = 32
+/// Keeps a packet well under a 1500-byte MTU.
+pub const MAX_EVENTS: u64 = 32
+pub const MAX_PACKET: u64 = 1072
+
+pub const HELLO: u8 = 1
+pub const INPUT: u8 = 2
+pub const ACK: u8 = 3
+pub const RETURN: u8 = 4
+
+/// Flag: answer this with an `ACK`.
+pub const WANT_ACK: u8 = 1
+
+/// Something that must arrive exactly once and in order. Kinds are the shim's; `KEY` can join them.
+@derive(Copy, Eq)
+pub struct Input {
+    pub kind: u32
+    pub code: u32
+    /// Total motion when it happened.
+    pub x: i64
+    pub y: i64
+    pub a: i32
+    pub b: i32
+}
+
+@derive(Copy, Eq)
+pub struct Head {
+    pub kind: u8
+    pub flags: u8 = 0
+    pub count: u64 = 0
+    pub epoch: u64 = 0
+    pub seq: u32 = 0
+    /// Position along the edge, 0 to 65535; for `ACK`, the last event applied.
+    pub along: u32 = 0
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub first: u32 = 0
+}
+
+/// Replace `out` with a packet carrying `head` and the first `head.count` of `events`.
+pub fn encode(head: Head, events: Vec<Input>, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_u32_le(MAGIC)
+    out.push_byte(head.kind)
+    out.push_byte(head.flags)
+    out.push_u16_le(head.count.to_u16())
+    out.push_u64_le(head.epoch)
+    out.push_u32_le(head.seq)
+    out.push_u32_le(head.along)
+    out.push_u64_le(head.x.to_u64())
+    out.push_u64_le(head.y.to_u64())
+    out.push_u32_le(head.first)
+    out.push_u32_le(0)
+    for i in 0..head.count {
+        let e = events[i]
+        out.push_u32_le(e.kind)
+        out.push_u32_le(e.code)
+        out.push_u64_le(e.x.to_u64())
+        out.push_u64_le(e.y.to_u64())
+        out.push_u32_le(e.a.to_u32())
+        out.push_u32_le(e.b.to_u32())
+    }
+}
+
+/// The header of a well-formed packet, or `.None`.
+pub fn decode(data: [u8]) -> Option<Head> {
+    if data.len() < HEADER || std.bytes.load_u32_le(data, 0) != MAGIC { return .None }
+    let head = Head {
+        kind: data[4]
+        flags: data[5]
+        count: std.bytes.load_u16_le(data, 6).to_u64()
+        epoch: std.bytes.load_u64_le(data, 8)
+        seq: std.bytes.load_u32_le(data, 16)
+        along: std.bytes.load_u32_le(data, 20)
+        x: std.bytes.load_i64_le(data, 24)
+        y: std.bytes.load_i64_le(data, 32)
+        first: std.bytes.load_u32_le(data, 40)
+    }
+    if head.count > MAX_EVENTS || data.len() != HEADER + head.count * EVENT { return .None }
+    .Some(head)
+}
+
+/// Event `i` of a packet `decode` accepted.
+pub fn event(data: [u8], i: u64) -> Input {
+    let at = HEADER + i * EVENT
+    Input {
+        kind: std.bytes.load_u32_le(data, at)
+        code: std.bytes.load_u32_le(data, at + 4)
+        x: std.bytes.load_i64_le(data, at + 8)
+        y: std.bytes.load_i64_le(data, at + 16)
+        a: std.bytes.load_i32_le(data, at + 24)
+        b: std.bytes.load_i32_le(data, at + 28)
+    }
+}

@@ -1,0 +1,146 @@
+/// The two ends of a crossing: `Sender` holds the real mouse, `Receiver` shows the cursor.
+/// Pure state, so loss and reordering can be tested without a network.
+namespace hyprvein
+
+pub struct Sender {
+    active: bool = false
+    epoch: u64 = 0
+    along: u32 = 0
+    seq: u32 = 0
+    acked_seq: u32 = 0
+    x: i64 = 0
+    y: i64 = 0
+    /// Events not acked yet; the first is number `first`.
+    events: Vec<wire.Input> = []
+    first: u32 = 1
+    /// Buttons pressed during this crossing and not yet let go.
+    down: Vec<u32> = []
+    /// Buttons pressed here before crossing and let go after: our own apps still need the release.
+    owed: Vec<u32> = []
+}
+
+/// Begin a crossing. `epoch` must be higher than any before it.
+pub fn Sender.start(mut s: Sender, epoch: u64, along: u32) {
+    s.active = true
+    s.epoch = epoch
+    s.along = along
+    s.seq = 0
+    s.acked_seq = 0
+    s.x = 0
+    s.y = 0
+    s.events.clear()
+    s.first = 1
+    s.down.clear()
+}
+
+pub fn Sender.motion(mut s: Sender, dx: f64, dy: f64) {
+    s.x += (dx * 256.0).to_i64()
+    s.y += (dy * 256.0).to_i64()
+}
+
+pub fn Sender.event(mut s: Sender, kind: u32, code: u32, a: i32, b: i32) {
+    s.events.push(wire.Input { kind, code, x: s.x, y: s.y, a, b })
+}
+
+/// A button event, unless it ends a press the peer never saw.
+pub fn Sender.button(mut s: Sender, code: u32, pressed: bool) {
+    if pressed {
+        s.down.push(code)
+    } else if s.down.contains(code) {
+        s.down.retain { c => c != code }
+    } else {
+        s.owed.push(code)
+        return
+    }
+    s.event(native.BUTTON, code, if pressed { 1 } else { 0 }, 0)
+}
+
+/// Whether the peer may be missing something.
+pub fn Sender.pending(s: Sender) -> bool { s.acked_seq != s.seq || s.events.len() > 0 }
+
+/// Write the next packet to `out`.
+pub fn Sender.packet(mut s: Sender, want_ack: bool, mut out: std.bytes.Bytes) {
+    s.seq += 1
+    let total = s.events.len()
+    let count = if total > wire.MAX_EVENTS { wire.MAX_EVENTS } else { total }
+    // Motion past an event that didn't fit must wait for it.
+    let x = if count < total { s.events[count - 1].x } else { s.x }
+    let y = if count < total { s.events[count - 1].y } else { s.y }
+    let flags: u8 = if want_ack || total > 0 { wire.WANT_ACK } else { 0 }
+    wire.encode(
+        wire.Head { kind: wire.INPUT, flags, count, epoch: s.epoch, seq: s.seq, along: s.along, x, y, first: s.first },
+        s.events,
+        mut out,
+    )
+}
+
+pub fn Sender.on_ack(mut s: Sender, head: wire.Head) {
+    if head.epoch != s.epoch || head.seq > s.seq { return }
+    if head.seq > s.acked_seq { s.acked_seq = head.seq }
+    if head.along < s.first { return }
+    let acked = std.num.min((head.along - s.first).to_u64() + 1, s.events.len())
+    for i in acked..s.events.len() { s.events[i - acked] = s.events[i] }
+    s.events.truncate(s.events.len() - acked)
+    s.first += acked.to_u32()
+}
+
+/// `MOTION` ops carry their delta in `a` and `b`, in 1/256 px.
+pub struct Receiver {
+    active: bool = false
+    epoch: u64 = 0
+    seen: u32 = 0
+    applied: u32 = 0
+    x: i64 = 0
+    y: i64 = 0
+    /// Buttons the peer is holding here.
+    held: Vec<u32> = []
+}
+
+pub fn Receiver.start(mut r: Receiver, epoch: u64) {
+    r.active = true
+    r.epoch = epoch
+    r.seen = 0
+    r.applied = 0
+    r.x = 0
+    r.y = 0
+}
+
+priv fn move_to(mut r: Receiver, x: i64, y: i64, mut ops: Vec<wire.Input>) {
+    if x == r.x && y == r.y { return }
+    let a = x.wrapping_sub(r.x).to_i32()
+    let b = y.wrapping_sub(r.y).to_i32()
+    ops.push(wire.Input { kind: native.MOTION, code: 0, x, y, a, b })
+    r.x = x
+    r.y = y
+}
+
+/// Append what an `INPUT` packet of this epoch changes to `ops`.
+pub fn Receiver.apply(mut r: Receiver, head: wire.Head, data: [u8], mut ops: Vec<wire.Input>) {
+    for i in 0..head.count {
+        if head.first.to_u64() + i != r.applied.to_u64() + 1 { continue }
+        let e = wire.event(data, i)
+        r.applied += 1
+        move_to(mut r, e.x, e.y, mut ops)
+        if e.kind == native.BUTTON {
+            let was_held = r.held.contains(e.code)
+            // A release whose press happened on the other computer means nothing here.
+            if was_held == (e.a != 0) { continue }
+            if was_held { r.held.retain { c => c != e.code } } else { r.held.push(e.code) }
+        }
+        ops.push(e)
+    }
+    // An older packet has nothing newer than what already arrived.
+    if head.seq > r.seen {
+        r.seen = head.seq
+        move_to(mut r, head.x, head.y, mut ops)
+    }
+}
+
+/// End the crossing, releasing whatever is still held.
+pub fn Receiver.stop(mut r: Receiver, mut ops: Vec<wire.Input>) {
+    r.active = false
+    for code in r.held {
+        ops.push(wire.Input { kind: native.BUTTON, code, x: 0, y: 0, a: 0, b: 0 })
+    }
+    r.held.clear()
+}

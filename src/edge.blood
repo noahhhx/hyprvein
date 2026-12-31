@@ -1,0 +1,64 @@
+/// Which screen edge leads to the other computer, and where the cursor lands.
+namespace hyprvein
+
+/// A screen edge. The tag is the shim's edge number.
+@derive(Copy, Eq)
+pub enum Edge {
+    Left
+    Right
+    Top
+    Bottom
+}
+
+pub struct BadEdge { name: str }
+
+pub fn Edge.parse(name: str) -> Edge fails { BadEdge } {
+    match name {
+        "left" => .Left,
+        "right" => .Right,
+        "top" => .Top,
+        "bottom" => .Bottom,
+        _ => fail BadEdge { name: name.clone() },
+    }
+}
+
+pub fn Edge.code(e: Edge) -> u32 {
+    match e {
+        .Left => 0,
+        .Right => 1,
+        .Top => 2,
+        .Bottom => 3,
+    }
+}
+
+/// The barrier along an edge: where it starts and how long it is.
+@derive(Copy)
+pub struct Span {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub len: f64 = 0.0
+}
+
+/// Whether the edge runs top to bottom.
+pub fn Edge.vertical(e: Edge) -> bool { e is .Left | .Right }
+
+/// Where a crossing at `x`, `y` is along the edge, from 0 to 65535. Being relative, it fits a
+/// screen of another size.
+pub fn Edge.along(e: Edge, span: Span, x: f64, y: f64) -> u32 {
+    if span.len <= 1.0 { return 0 }
+    let at = if e.vertical() { y - span.y } else { x - span.x }
+    let f = at / (span.len - 1.0)
+    let clamped = if f < 0.0 { 0.0 } else if f > 1.0 { 1.0 } else { f }
+    (clamped * 65535.0 + 0.5).to_u32()
+}
+
+/// The point just inside the edge at `along`.
+pub fn Edge.inside(e: Edge, span: Span, along: u32) -> (f64, f64) {
+    let at = (along.to_f64() / 65535.0 * (span.len - 1.0) + 0.5).to_i64().to_f64()
+    match e {
+        .Left => (span.x + 2.0, span.y + at),
+        .Right => (span.x - 2.0, span.y + at),
+        .Top => (span.x + at, span.y + 2.0),
+        .Bottom => (span.x + at, span.y - 2.0),
+    }
+}

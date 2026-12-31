@@ -1,0 +1,23 @@
+namespace hyprvein
+
+test "parses edge names" {
+    assert Edge.parse("left")? == Edge.Left
+    assert Edge.parse("bottom")?.code() == 3
+    assert (try Edge.parse("middle")).is_err()
+}
+
+test "a crossing lands at the same relative height" {
+    let small = Span { x: 1280.0, y: 0.0, len: 800.0 }
+    let tall = Span { x: -1920.0, y: 100.0, len: 1080.0 }
+    let along = Edge.Right.along(small, 1285.0, 799.0)
+    assert Edge.Left.inside(tall, along) == (-1918.0, 1179.0)
+    assert Edge.Right.inside(small, Edge.Right.along(small, 1280.0, 300.0)) == (1278.0, 300.0)
+    assert Edge.Bottom.inside(Span { x: 0.0, y: 800.0, len: 1280.0 }, 0) == (0.0, 798.0)
+}
+
+test "positions off the edge are clamped" {
+    let span = Span { x: 0.0, y: 0.0, len: 800.0 }
+    assert Edge.Left.along(span, 0.0, -50.0) == 0
+    assert Edge.Left.along(span, 0.0, 5000.0) == 65535
+    assert Edge.Left.along(Span {}, 0.0, 10.0) == 0
+}

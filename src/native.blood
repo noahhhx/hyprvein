@@ -1,0 +1,51 @@
+/// The C shim over libwayland-client, libei and one UDP socket (`csrc/shim.c`).
+namespace hyprvein.native
+
+/// Our connection to Hyprland, and to the peer once connected.
+@repr(transparent)
+@derive(Copy)
+pub struct Session { priv raw: u64 }
+
+/// Mirrors `struct hv_event`.
+@repr(C)
+@derive(Copy)
+pub struct Event {
+    pub kind: u32 = 0
+    pub code: u32 = 0
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub sent_us: u64 = 0
+    pub recv_us: u64 = 0
+}
+
+pub const READY: u32 = 1
+pub const ENTER: u32 = 2
+pub const LEAVE: u32 = 3
+pub const ORIGIN: u32 = 4
+pub const MOTION: u32 = 5
+pub const BUTTON: u32 = 6
+pub const SCROLL: u32 = 7
+pub const SCROLL_STOP: u32 = 8
+
+/// Bits of `Shim.wait`.
+pub const HAS_INPUT: i32 = 1
+pub const HAS_PACKET: i32 = 2
+
+pub extern service Shim {
+    fn now_us() -> u64 = "hv_now_us"
+    fn epoch() -> u64 = "hv_epoch"
+    fn open(edge: u32) -> Option<Session> = "hv_open"
+    fn connect(s: Session, ip: std.ffi.CStr, port: u16) -> i32 = "hv_connect"
+    fn close(s: Session) = "hv_close"
+    fn wait(s: Session, timeout_ms: i32, spin: bool) -> i32 = "hv_wait"
+    fn next(s: Session, mut out: Event) -> bool = "hv_next"
+    fn send(s: Session, data: [u8]) = "hv_send"
+    fn recv(s: Session, mut data: [u8]) -> u32 = "hv_recv"
+    fn arm(s: Session, on: bool) = "hv_arm"
+    fn release(s: Session, id: u32, x: f64, y: f64) = "hv_release"
+    fn move_by(s: Session, dx: i32, dy: i32) = "hv_move"
+    fn button(s: Session, code: u32, down: bool) = "hv_button"
+    fn scroll(s: Session, dx: i32, dy: i32, wheel: bool) = "hv_scroll"
+    fn scroll_stop(s: Session, x: bool, y: bool) = "hv_scroll_stop"
+    fn flush(s: Session) -> i32 = "hv_flush"
+}
