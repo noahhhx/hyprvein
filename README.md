@@ -45,14 +45,14 @@ This builds from source and doesn't use the release files. On NixOS, add the fla
 
 ```nix
 inputs.hyprvein = {
-  url = "github:noahhhx/hyprvein/v0.1.0"; # a release tag; leave it out to follow main
+  url = "github:noahhhx/hyprvein/v0.0.1"; # a release tag; leave it out to follow main
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
 
 Then add `inputs.hyprvein.packages.x86_64-linux.default` to `environment.systemPackages`.
 
-Elsewhere, with flakes enabled: `nix profile install github:noahhhx/hyprvein/v0.1.0`
+Elsewhere, with flakes enabled: `nix profile install github:noahhhx/hyprvein/v0.0.1`
 
 ## Usage
 
@@ -104,8 +104,8 @@ See [docs/design.md](docs/design.md) for how it works.
 Change `version` in `package.blood`, commit, then tag and push:
 
 ```sh
-git tag v0.1.1
-git push origin main v0.1.1
+git tag v0.0.2
+git push origin main v0.0.2
 ```
 
 CI builds and tests everything, then publishes a release with the binary, the .deb and their
