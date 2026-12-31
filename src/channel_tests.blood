@@ -479,3 +479,23 @@ test "at the top of the counter space nothing is sent" {
     assert r.ch[0].seal(b"last", mut r.out)
     assert !r.ch[0].seal(b"never", mut r.out) && r.out.is_empty()
 }
+
+@budget(max_heap_allocs: 0)
+priv fn trade(mut a: Channel, mut b: Channel, msg: [u8], mut wire_bytes: std.bytes.Bytes, mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes, now: u64) -> u64 {
+    let heard: u64 = 0
+    for _ in 0..200 {
+        if a.seal(msg, mut wire_bytes) && b.receive(wire_bytes, now, mut plain, mut reply) == Heard.Data { heard += 1 }
+        if b.seal(msg, mut wire_bytes) && a.receive(wire_bytes, now, mut plain, mut reply) == Heard.Data { heard += 1 }
+    }
+    heard
+}
+
+test "a session sends and opens packets without allocating" {
+    let r = rig(0, false)
+    connect(mut r)
+    let (wire_bytes, plain, reply) = (std.bytes.Bytes.with_capacity(1200), std.bytes.Bytes.with_capacity(1200), std.bytes.Bytes.with_capacity(64))
+    let (a, b) = (r.ch[0].clone(), r.ch[1].clone())
+    let msg = [7u8; 100]
+    // The first round may grow a buffer; after that nothing may.
+    assert trade(mut a, mut b, msg, mut wire_bytes, mut plain, mut reply, r.now) == 400
+}
