@@ -12,7 +12,8 @@ computer, shortcuts included.
 
 ## Install
 
-hyprvein was tested with Hyprland 0.57.2. It builds for x86_64 only.
+hyprvein needs x86_64 and Hyprland 0.56 or newer, and was tested with 0.57.2. Check yours with
+`hyprctl version`. Ubuntu 26.04 packages 0.53.3, which is too old. Ubuntu 26.10 packages 0.56.2.
 
 **Ubuntu 26.04 or newer.** Install the latest release. The same commands update it.
 
