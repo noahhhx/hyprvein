@@ -1,5 +1,7 @@
 # Agent instructions
 
+Add every user-visible change to `CHANGELOG.md`, under Unreleased.
+
 ## Working with Blood
 
 - Load the `blood` skill before touching `.blood` files, and don't guess syntax
