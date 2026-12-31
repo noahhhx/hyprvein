@@ -12,31 +12,69 @@ computer, shortcuts included.
 
 ## Install
 
-hyprvein needs x86_64 and Hyprland 0.56 or newer, and was tested with 0.57.2. Check yours with
-`hyprctl version`. Ubuntu 26.04 packages 0.53.3, which is too old. Ubuntu 26.10 packages 0.56.2.
+### Requirements
 
-**Ubuntu 26.10 or newer**, or 26.04 with a newer Hyprland. Install the latest release. The same commands update it.
+- Hyprland 0.56 or newer on both computers. Check with `hyprctl version`. Tested with 0.57.2.
+- x86_64 Linux
+- UDP port 4343 open on both computers
+
+The binary and the .deb also need glibc 2.36, libei 1.0, libwayland-client 1.20 and
+libxkbcommon 1.10 (1.12.3 for the .deb), or newer. The .deb and Nix install the libraries for you.
+
+### Any distribution
+
+```sh
+curl -fL -o hyprvein https://github.com/noahhhx/hyprvein/releases/latest/download/hyprvein-linux-x86_64
+sudo install -m755 hyprvein /usr/local/bin/hyprvein
+```
+
+On NixOS, use the flake instead.
+
+### Debian and Ubuntu
 
 ```sh
 curl -fLO https://github.com/noahhhx/hyprvein/releases/latest/download/hyprvein_amd64.deb
 sudo apt install ./hyprvein_amd64.deb
 ```
 
-**NixOS.** Add the flake as an input, and follow your nixpkgs:
+Run the same commands again to update.
+
+### Nix
+
+This builds from source and doesn't use the release files. On NixOS, add the flake as an input:
 
 ```nix
 inputs.hyprvein = {
-  url = "github:noahhhx/hyprvein";
+  url = "github:noahhhx/hyprvein/v0.1.0"; # a release tag; leave it out to follow main
   inputs.nixpkgs.follows = "nixpkgs";
 };
 ```
 
 Then add `inputs.hyprvein.packages.x86_64-linux.default` to `environment.systemPackages`.
 
-**Nix on another system**, with flakes enabled. `nix profile install github:noahhhx/hyprvein`
+Elsewhere, with flakes enabled: `nix profile install github:noahhhx/hyprvein/v0.1.0`
 
-Both computers need UDP port 4343 open: `sudo ufw allow 4343/udp` on Ubuntu, or
-`networking.firewall.allowedUDPPorts = [ 4343 ];` on NixOS. Then pair them, as shown below.
+## Usage
+
+Pair the two computers once. Run this on both, at the same time:
+
+```sh
+hyprvein pair 192.168.1.20    # on the left computer
+hyprvein pair 192.168.1.10    # on the right computer
+```
+
+Each shows a six-digit code. Type the code from the other screen. If the codes differ, someone may
+be interfering, so don't pair. Then share:
+
+```sh
+hyprvein share right 192.168.1.20   # on the left computer
+hyprvein share left 192.168.1.10    # on the right computer
+```
+
+Pairing goes by address: if a computer's address changes, pair again.
+
+Press **Ctrl+Super+Escape**, with either left or right Ctrl and Super, to bring
+the cursor back to the computer whose mouse and keyboard you are using.
 
 ## Goals
 
@@ -57,26 +95,7 @@ to load it automatically when you enter the directory.
 second computer. `vm/lab move a 200 0` moves the first one's mouse. See
 `vm/lab --help`; it needs Nix and KVM.
 
-Build with `blood build -o target/hyprvein`, then pair the two computers once. Run this on
-both, at the same time:
-
-```sh
-hyprvein pair 192.168.1.20    # on the left computer
-hyprvein pair 192.168.1.10    # on the right computer
-```
-
-Each shows a six-digit code. Type the code from the other screen. If the codes differ, someone may
-be interfering, so don't pair. Then share:
-
-```sh
-hyprvein share right 192.168.1.20   # on the left computer
-hyprvein share left 192.168.1.10    # on the right computer
-```
-
-Both need UDP port 4343 open. Pairing goes by address: if a computer's address changes, pair again.
-
-Press **Ctrl+Super+Escape**, with either left or right Ctrl and Super, to bring
-the cursor back to the computer whose mouse and keyboard you are using.
+Build with `blood build -o target/hyprvein`.
 
 See [docs/design.md](docs/design.md) for how it works.
 
@@ -89,8 +108,8 @@ git tag v0.1.1
 git push origin main v0.1.1
 ```
 
-CI builds and tests the flake and the .deb, then publishes a release. It fails if the tag
-is not `v` plus the version.
+CI builds and tests everything, then publishes a release with the binary, the .deb and their
+checksums. It fails if the tag is not `v` plus the version.
 
 ## Similar projects
 

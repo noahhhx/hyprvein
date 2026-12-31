@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Check that a hyprvein binary loads its libraries and starts. Needs no Hyprland.
+# Usage: packaging/smoke-test BINARY
+set -euo pipefail
+status=0
+output=$("$1" 2>&1) || status=$?
+echo "$output"
+[ "$status" -eq 1 ]
+[[ $output == "usage: hyprvein pair PEER_IP"* ]]
