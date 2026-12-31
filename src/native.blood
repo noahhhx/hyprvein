@@ -8,7 +8,7 @@ pub struct Session { priv raw: u64 }
 
 /// Mirrors `struct hv_event`.
 @repr(C)
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct Event {
     pub kind: u32 = 0
     pub code: u32 = 0
@@ -31,6 +31,38 @@ pub const KEY: u32 = 9
 /// Only ever sent to the peer: `a` has bit 0 for Caps Lock and bit 1 for Num Lock.
 pub const LOCKS: u32 = 10
 pub const KEYS_LOST: u32 = 11
+
+pub const QUEUE: u64 = 256
+
+/// Captured events waiting for `next`.
+pub struct Queue {
+    priv items: Vec<Event>
+    priv head: u64 = 0
+    priv tail: u64 = 0
+    /// An event found the queue full. The reader stopped reading, and a lost button release
+    /// would leave it held, so this ends the session rather than drop it.
+    pub full: bool = false
+}
+
+pub fn Queue.new() -> Queue { Queue { items: Vec.filled(QUEUE, Event {}) } }
+
+pub fn Queue.push(mut q: Queue, ev: Event, now_us: u64) {
+    if q.tail - q.head == QUEUE {
+        q.full = true
+        return
+    }
+    q.items[q.tail % QUEUE] = Event { recv_us: now_us, ..ev }
+    q.tail += 1
+}
+
+pub fn Queue.pop(mut q: Queue, mut out: Event) -> bool {
+    if q.head == q.tail { return false }
+    out = q.items[q.head % QUEUE]
+    q.head += 1
+    true
+}
+
+pub fn Queue.is_empty(q: Queue) -> bool { q.head == q.tail }
 
 /// Bits of `Shim.wait`.
 pub const HAS_INPUT: i32 = 1
