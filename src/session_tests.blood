@@ -1,0 +1,304 @@
+namespace hyprvein.native
+
+/// The fake compositor's calls, made from its own thread.
+priv shareable extern service Wire {
+    fn socketpair(domain: i32, ty: i32, proto: i32, @ptr mut fds: [i32]) -> i32 fails { std.os.Errno } = "socketpair"
+    fn send(fd: i32, data: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
+    fn recv(fd: i32, mut data: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
+    fn recvmsg(fd: i32, mut msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "recvmsg"
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
+    fn copy_in(@ptr mut dst: [u8], src: u64, len: u64) -> u64 = "memcpy"
+    fn copy_out(dst: u64, @ptr src: [u8], len: u64) -> u64 = "memcpy"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+/// A request the fake compositor got: what it was sent to, the opcode, its words and how many
+/// descriptors came with it.
+@derive(Eq, Show)
+priv struct Req {
+    to: str
+    opcode: u32
+    words: Vec<u32>
+    fds: u64
+}
+
+priv const GLOBALS: [(u32, str, u32); 5] = [
+    (1, "wl_seat", 7), (2, "zwlr_virtual_pointer_manager_v1", 2), (3, "zwp_virtual_keyboard_manager_v1", 1),
+    (4, "hyprland_input_capture_manager_v1", 2), (5, "wl_seat", 9),
+]
+
+priv struct Fake {
+    fd: i32
+    page: u64
+    /// Interface of each object the client made, by id.
+    kinds: Vec<str> = ["", "wl_display"]
+    log: Vec<Req> = []
+    keymap: i32
+    keymap_size: u32
+    eis: i32
+    serial: u32 = 0
+}
+
+/// Send `msg` with `fd`, if any, beside it.
+priv fn Fake.send(f: Fake, msg: std.bytes.Bytes, fd: i32) needs { Wire } {
+    if fd < 0 {
+        let _ = Wire.send(f.fd, msg, 0x4000) ?? 0
+        return
+    }
+    let _ = Wire.copy_out(f.page + 4096, msg, msg.len())
+    let head: [u8; 40] = [0; 40]
+    std.bytes.store_u64_le_slice(mut head, 0, f.page + 4096)
+    std.bytes.store_u64_le_slice(mut head, 8, msg.len())
+    std.bytes.store_u64_le_slice(mut head, 16, 20)
+    std.bytes.store_u32_le_slice(mut head, 24, 1)
+    std.bytes.store_u32_le_slice(mut head, 28, 1)
+    std.bytes.store_u32_le_slice(mut head, 32, fd.to_u32())
+    let _ = Wire.copy_out(f.page, head, 40)
+    let _ = Wire.sendmsg(f.fd, MsgHdr { iov: f.page, iovlen: 1, control: f.page + 16, controllen: 24 }, 0x4000) ?? 0
+}
+
+priv fn Fake.event(f: Fake, id: u32, opcode: u32, args: [u32], fd: i32) needs { Wire } {
+    let msg = std.bytes.Bytes.new()
+    hyprvein.wayland.request(mut msg, id, opcode, args)
+    f.send(msg, fd)
+}
+
+/// Answer one request as Hyprland would.
+priv fn Fake.answer(mut f: Fake, id: u32, opcode: u32, data: [u8], fds: u64) needs { Wire } {
+    let to = if id.to_u64() < f.kinds.len() { f.kinds[id.to_u64()].clone() } else { "?" }
+    let words: Vec<u32> = []
+    for i in 0..data.len() / 4 { words.push(std.bytes.load_u32_le(data, i * 4)) }
+    let created = words.get_cloned(0) ?? 0
+    if to == "wl_display" && opcode == 0 {
+        f.serial += 1
+        f.event(created, 0, [f.serial], -1)
+        f.event(1, 1, [created], -1)
+    } else if to == "wl_display" && opcode == 1 {
+        f.name(created, "wl_registry")
+        for g in GLOBALS {
+            let msg = std.bytes.Bytes.new()
+            let at = hyprvein.wayland.begin(mut msg, created, 0)
+            msg.push_u32_le(g.0)
+            hyprvein.words.string(mut msg, std.bytes.of_str(g.1))
+            msg.push_u32_le(g.2)
+            hyprvein.wayland.finish(mut msg, at)
+            f.send(msg, -1)
+        }
+    } else if to == "wl_registry" {
+        let c = hyprvein.words.Cursor { at: 0, end: data.len() }
+        let _ = c.u32(data)
+        let (from, end) = c.string(data)
+        let _ = c.u32(data)
+        f.name(c.u32(data), std.text.from_utf8_lossy(data[from..end]))
+    } else if to == "wl_seat" && opcode == 1 {
+        f.name(created, "wl_keyboard")
+        f.event(created, 0, [1, f.keymap_size], f.keymap)
+    } else if (to == "zwlr_virtual_pointer_manager_v1" || to == "zwp_virtual_keyboard_manager_v1") && opcode == 0 {
+        f.name(words[1], if to == "zwp_virtual_keyboard_manager_v1" { "zwp_virtual_keyboard_v1" } else { "zwlr_virtual_pointer_v1" })
+    } else if to == "hyprland_input_capture_manager_v1" {
+        f.name(created, "hyprland_input_capture_v1")
+        f.event(created, 0, [], f.eis)
+    } else if to == "hyprland_input_capture_v1" && opcode == 2 {
+        // Crossing as soon as the barrier is armed, at 3000, 700.
+        f.event(id, 2, [9, 3000, 700, 0], -1)
+    }
+    f.log.push(Req { to, opcode, words, fds })
+}
+
+priv fn Fake.name(mut f: Fake, id: u32, kind: str) {
+    while f.kinds.len() <= id.to_u64() { f.kinds.push("") }
+    f.kinds[id.to_u64()] = kind.clone()
+}
+
+/// Serve one client until it hangs up, and say what it asked for.
+priv fn serve(fd: i32, keymap: i32, keymap_size: u32, eis: i32) -> Vec<Req> needs { Wire } {
+    let f = Fake { fd, page: Wire.mmap(0, 65_536, 3, 0x22, -1, 0), keymap, keymap_size, eis }
+    let rx = std.bytes.Bytes.zeroed(65_536)
+    let (at, end): (u64, u64) = (0, 0)
+    let fds: u64 = 0
+    while true {
+        let head: [u8; 16] = [0; 16]
+        std.bytes.store_u64_le_slice(mut head, 0, f.page + 4096)
+        std.bytes.store_u64_le_slice(mut head, 8, 32_768)
+        let _ = Wire.copy_out(f.page, head, 16)
+        let msg = MsgHdr { iov: f.page, iovlen: 1, control: f.page + 64, controllen: 256 }
+        let n = Wire.recvmsg(fd, mut msg, 0) ?? 0
+        if n <= 0 { break }
+        let _ = Wire.copy_in(mut rx.slice_mut(end, end + n.to_u64()), f.page + 4096, n.to_u64())
+        end += n.to_u64()
+        if msg.controllen >= 20 {
+            let ctl: [u8; 256] = [0; 256]
+            let _ = Wire.copy_in(mut ctl, f.page + 64, msg.controllen)
+            let count = (std.bytes.load_u64_le(ctl, 0) - 16) / 4
+            fds += count
+            for i in 0..count { let _ = Wire.close(std.bytes.load_u32_le(ctl, 16 + 4 * i).to_i32()) }
+        }
+        while hyprvein.wayland.peek(rx.view_of(), at, end) is .Msg(h) {
+            f.answer(h.id, h.opcode, rx.view_of()[at + 8..at + h.size], fds)
+            fds = 0
+            at += h.size
+        }
+    }
+    f.log
+}
+
+priv fn reqs(log: Vec<Req>, to: str) -> Vec<Req> { log.filter { r => r.to == to } }
+
+/// An EIS server message.
+priv fn eis(mut b: std.bytes.Bytes, id: u64, opcode: u32, words: [u32]) {
+    b.push_u64_le(id)
+    b.push_u32_le((16 + 4 * words.len()).to_u32())
+    b.push_u32_le(opcode)
+    for w in words { b.push_u32_le(w) }
+}
+
+priv fn eis_new(mut b: std.bytes.Bytes, id: u64, opcode: u32, created: u64, version: u32) { eis(mut b, id, opcode, [created.to_u32(), (created >> 32).to_u32(), version]) }
+
+priv fn eis_str(mut b: std.bytes.Bytes, id: u64, opcode: u32, before: [u32], s: str, after: [u32]) {
+    let body = std.bytes.Bytes.new()
+    for w in before { body.push_u32_le(w) }
+    hyprvein.words.string(mut body, std.bytes.of_str(s))
+    for w in after { body.push_u32_le(w) }
+    b.push_u64_le(id)
+    b.push_u32_le((16 + body.len()).to_u32())
+    b.push_u32_le(opcode)
+    b.push_bytes(body)
+}
+
+priv const CONN: u64 = 0xff00_0000_0000_0001
+priv const SEAT: u64 = 0xff00_0000_0000_0002
+priv const DEV: u64 = 0xff00_0000_0000_0003
+priv const PTR: u64 = 0xff00_0000_0000_0004
+
+/// Wait for the next event, skipping none.
+priv fn next_event(mut s: Session) -> Event needs { Os, std.sys.Clock, std.sys.Stdio } {
+    let ev = Event {}
+    for _ in 0..50 {
+        if s.next(mut ev) { return ev }
+        if s.wait(100, false) < 0 { return Event { kind: 99 } }
+    }
+    Event { kind: 98 }
+}
+
+test "a session opens against a compositor, captures through EI, injects, and closes in order" {
+    provide { std.sys.Host, Wire, Os, std.tasks.PoolTasks } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let path = t.join("keymap")?
+        let text = std.bytes.of_str(hyprvein.xkb.TEST_KEYMAP)
+        text.push(0)
+        std.sys.Fs.write(path, text)?
+        let keymap = std.os.into_raw(std.sys.Fs.open(path, .Read)?)
+        let wl: [i32; 2] = [0; 2]
+        let ei: [i32; 2] = [0; 2]
+        let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut wl)?
+        let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut ei)?
+        let hello = std.bytes.Bytes.new()
+        eis(mut hello, 0, 0, [1])
+        let _ = Wire.send(ei[1], hello, 0)?
+        let env = std.sys.EnvMap.from([("WAYLAND_SOCKET", "${wl[0]}")])?
+        let (server, client, size) = (wl[1], ei[0], text.len().to_u32())
+        let log = scope {
+            let task = fork { serve(server, keymap, size, client) }
+            let s = provide { std.sys.Env.Fixed(move env) } { open(1) } ?? Session.new(1)
+            let _ = Wire.close(client)
+
+            // EIS: connection, a seat, and a pointer device over two monitors.
+            let b = std.bytes.Bytes.new()
+            eis(mut b, 0, 2, [1, CONN.to_u32(), (CONN >> 32).to_u32(), 1])
+            eis_new(mut b, CONN, 1, SEAT, 1)
+            eis_str(mut b, SEAT, 2, [2, 0], "ei_pointer", [])
+            eis(mut b, SEAT, 3, [])
+            eis_new(mut b, SEAT, 4, DEV, 1)
+            eis(mut b, DEV, 2, [1])
+            eis(mut b, DEV, 4, [0, 0, 1920, 1080, 0x3f80_0000])
+            eis(mut b, DEV, 4, [1920, 120, 1280, 960, 0x3f80_0000])
+            eis_str(mut b, DEV, 5, [PTR.to_u32(), (PTR >> 32).to_u32()], "ei_pointer", [1])
+            eis(mut b, DEV, 6, [])
+            eis(mut b, DEV, 7, [1])
+            let _ = Wire.send(ei[1], b, 0) ?? 0
+            let ready = next_event(mut s)
+            assert ready == Event { kind: READY, code: 960, x: 3200.0, y: 120.0, recv_us: ready.recv_us }
+
+            // Arming makes the fake compositor cross at once.
+            s.arm(true)
+            let origin = next_event(mut s)
+            assert origin.kind == ORIGIN && origin.code == 9 && origin.x == 3000.0 && origin.y == 700.0
+
+            let m = std.bytes.Bytes.new()
+            eis(mut m, DEV, 9, [2, 9])
+            eis(mut m, PTR, 1, [0x4040_0000, 0xbf80_0000])
+            eis(mut m, DEV, 11, [3, 4242, 0])
+            let _ = Wire.send(ei[1], m, 0) ?? 0
+            assert next_event(mut s).kind == ENTER
+            let moved = next_event(mut s)
+            assert moved.kind == MOTION && moved.x == 3.0 && moved.y == -1.0 && moved.sent_us == 4242
+
+            // A motion in and a motion out, on the steady path: nothing allocated or copied.
+            let again = std.bytes.Bytes.new()
+            eis(mut again, PTR, 1, [0x3f80_0000, 0])
+            eis(mut again, DEV, 11, [4, 4343, 0])
+            let _ = Wire.send(ei[1], again, 0) ?? 0
+            let (allocs, copies) = (std.perf.heap_allocs(), std.perf.buffer_copies())
+            let ev = Event {}
+            let woke = s.wait(1000, false)
+            let took = s.next(mut ev)
+            s.move_by(256, 0)
+            let flushed = s.flush()
+            assert std.perf.heap_allocs() - allocs == 0 && std.perf.buffer_copies() - copies == 0
+            assert woke == HAS_INPUT && took && ev.sent_us == 4343 && flushed == 0
+
+            s.release(9, 1918.0, 500.0)
+            s.move_by(256, -256)
+            s.key(42, true)
+            s.key(42, false)
+            s.set_locks(2)
+            assert s.flush() == 0
+            s.close()
+            task.join_ok()
+        }
+
+        // Binding takes the first global of each interface, at the version we speak.
+        let binds = reqs(log, "wl_registry")
+        assert binds.len() == 4
+        assert binds[0].words[0] == 2 && binds[0].words[binds[0].words.len() - 2] == 2
+        assert binds[1].words[0] == 1 && binds[1].words[binds[1].words.len() - 2] == 3
+        assert binds[2].words[0] == 3 && binds[3].words[0] == 4
+        let keyboard = reqs(log, "zwp_virtual_keyboard_v1")
+        // The layout goes back with its descriptor, then key, modifiers, key, modifiers,
+        // modifiers, and the destroy.
+        assert keyboard[0].opcode == 0 && keyboard[0].fds == 1 && keyboard[0].words == [1, size]
+        assert keyboard[1].opcode == 1 && keyboard[1].words[1] == 42 && keyboard[1].words[2] == 1
+        assert keyboard[2].words == [1, 0, 0, 0]
+        assert keyboard[4].words == [0, 0, 0, 0]
+        assert keyboard[5].words == [0, 0, 16, 0]
+        assert keyboard[keyboard.len() - 1].opcode == 3
+        let capture = reqs(log, "hyprland_input_capture_v1")
+        let ops: Vec<u32> = []
+        for r in capture { ops.push(r.opcode) }
+        assert ops == [0, 1, 2, 4, 5]
+        assert capture[1].words == [0, 1, 3200, 120, 3200, 1079]
+        assert capture[3].words == [9, 1918, 500]
+        let pointer = reqs(log, "zwlr_virtual_pointer_v1")
+        assert pointer[0].opcode == 0 && pointer[0].words[1] == 256 && pointer[0].words[2] == 0
+        assert pointer[2].opcode == 0 && pointer[2].words[1] == 256 && pointer[2].words[2] == 0xffff_ff00
+        assert pointer[1].opcode == 4 && pointer[pointer.len() - 1].opcode == 8
+        // The keyboard goes, then the capture session, then the pointer, as the C shim did.
+        let order: Vec<str> = []
+        for r in log {
+            if (r.to == "zwp_virtual_keyboard_v1" && r.opcode == 3) || (r.to == "hyprland_input_capture_v1" && r.opcode == 5) || (r.to == "zwlr_virtual_pointer_v1" && r.opcode == 8) { order.push(r.to.clone()) }
+        }
+        assert order == ["zwp_virtual_keyboard_v1", "hyprland_input_capture_v1", "zwlr_virtual_pointer_v1"]
+
+        // EI heard the handshake, the bind, the device let go and the goodbye.
+        let back = std.bytes.Bytes.zeroed(4096)
+        let n = Wire.recv(ei[1], mut back, 0x40) ?? 0
+        let tail = back.view_of()[0..n.to_u64()]
+        let last = n.to_u64() - 16
+        assert std.bytes.load_u64_le(tail, last) == CONN && std.bytes.load_u32_le(tail, last + 12) == 1
+        assert std.bytes.load_u64_le(tail, last - 16) == DEV && std.bytes.load_u64_le(tail, last - 32) == PTR
+        let _ = Wire.close(keymap)
+        let _ = Wire.close(ei[1])
+    }
+}

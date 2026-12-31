@@ -5,19 +5,16 @@ Package {
     src: "src"
     toolchain: "0.0.28"
     caps: [.Env, .Stdio, .Fs, .Net, .Random, .Clock]
-    test_caps: [.Process]
+    test_caps: [.Process, .Scheduler]
     ffi: Ffi {
-        symbols: ["hv_*"]
+        symbols: [
+            "send", "recv", "sendmsg", "recvmsg", "mmap", "munmap", "memcpy", "connect", "setsockopt"
+            "sigprocmask", "signalfd", "getpid", "xkb_*"
+            // Only the tests' fake compositor.
+            "socketpair", "close"
+        ]
         linux: Link {
-            c_sources: [
-                "csrc/shim.c"
-                "csrc/protocol/hyprland-input-capture-v1.c"
-                "csrc/protocol/virtual-keyboard-unstable-v1.c"
-                "csrc/protocol/wlr-virtual-pointer-unstable-v1.c"
-            ]
-            include_dirs: ["csrc"]
-            c_flags: ["-O2"]
-            libs: ["wayland-client", "ei", "xkbcommon"]
+            libs: ["xkbcommon"]
         }
     }
 }

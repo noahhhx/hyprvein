@@ -161,3 +161,56 @@ pub fn peek(data: [u8], at: u64, end: u64) -> Peek {
 
 /// The arguments of the message starting at `at`.
 pub fn args(at: u64, h: Header) -> hyprvein.words.Cursor { hyprvein.words.Cursor { at: at + HEADER, end: at + h.size } }
+
+/// An event hyprvein acts on. File descriptors aren't in the bytes, so `Keymap` and `EisFd`
+/// each take the next one received.
+@derive(Eq)
+pub enum Event {
+    Error { object: u32, code: u32, message: str }
+    Global { name: u32, interface: str, version: u32 }
+    Done
+    Keymap { format: u32, size: u32 }
+    EisFd
+    /// Hyprland (0.57.2) puts whole pixels in this protocol's fixed-point coordinates, both ways,
+    /// without scaling them by 256. So neither `Activated` nor the `release` request converts.
+    Activated { id: u32, x: i32, y: i32 }
+    Deactivated { id: u32 }
+    Other
+    /// Its arguments run past the end of the message.
+    Bad
+}
+
+/// Decode event `opcode` of an object of kind `k` from the message whose arguments `c` covers.
+pub fn decode(k: Kind, opcode: u32, data: [u8], move c: hyprvein.words.Cursor) -> Event {
+    let ev = if k == Kind.Display && opcode == DISPLAY_ERROR {
+        let object = c.u32(data)
+        let code = c.u32(data)
+        let (from, to) = c.string(data)
+        Event.Error { object, code, message: std.text.from_utf8_lossy(data[from..to]) }
+    } else if k == Kind.Registry && opcode == REGISTRY_GLOBAL {
+        let name = c.u32(data)
+        let (from, to) = c.string(data)
+        let version = c.u32(data)
+        Event.Global { name, interface: std.text.from_utf8_lossy(data[from..to]), version }
+    } else if k == Kind.Callback && opcode == CALLBACK_DONE {
+        let _ = c.u32(data)
+        Event.Done
+    } else if k == Kind.Keyboard && opcode == KEYMAP {
+        let format = c.u32(data)
+        let size = c.u32(data)
+        Event.Keymap { format, size }
+    } else if k == Kind.Capture && opcode == CAPTURE_EIS_FD {
+        Event.EisFd
+    } else if k == Kind.Capture && opcode == CAPTURE_ACTIVATED {
+        let id = c.u32(data)
+        let x = c.i32(data)
+        let y = c.i32(data)
+        let _barrier = c.u32(data)
+        Event.Activated { id, x, y }
+    } else if k == Kind.Capture && opcode == CAPTURE_DEACTIVATED {
+        Event.Deactivated { id: c.u32(data) }
+    } else {
+        Event.Other
+    }
+    if c.bad { Event.Bad } else { ev }
+}

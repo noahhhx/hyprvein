@@ -1,0 +1,89 @@
+/// libxkbcommon, which reads the keyboard layout and works out the virtual keyboard's modifiers.
+/// Constants are from xkbcommon.h and xkbcommon-names.h (1.13).
+namespace hyprvein.xkb
+
+@repr(transparent)
+@derive(Copy)
+pub struct Context { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy)
+pub struct Keymap { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy)
+pub struct State { priv raw: u64 }
+
+pub extern service Xkb {
+    fn context_new(flags: i32) -> Option<Context> = "xkb_context_new"
+    fn context_unref(c: Context) = "xkb_context_unref"
+    fn keymap_new_from_string(c: Context, text: u64, format: i32, flags: i32) -> Option<Keymap> = "xkb_keymap_new_from_string"
+    fn keymap_unref(k: Keymap) = "xkb_keymap_unref"
+    fn keymap_mod_get_mask(k: Keymap, name: std.ffi.CStr) -> u32 = "xkb_keymap_mod_get_mask"
+    fn state_new(k: Keymap) -> Option<State> = "xkb_state_new"
+    fn state_unref(s: State) = "xkb_state_unref"
+    fn state_get_keymap(s: State) -> Keymap = "xkb_state_get_keymap"
+    fn state_update_key(s: State, key: u32, direction: i32) -> i32 = "xkb_state_update_key"
+    fn state_update_mask(s: State, depressed: u32, latched: u32, locked: u32, depressed_layout: u32, latched_layout: u32, locked_layout: u32) -> i32 = "xkb_state_update_mask"
+    fn state_serialize_mods(s: State, components: i32) -> u32 = "xkb_state_serialize_mods"
+    fn state_serialize_layout(s: State, components: i32) -> u32 = "xkb_state_serialize_layout"
+}
+
+priv const KEYMAP_FORMAT_TEXT_V1: i32 = 1
+priv const MODS_DEPRESSED: i32 = 1
+priv const MODS_LATCHED: i32 = 2
+priv const MODS_LOCKED: i32 = 4
+priv const LAYOUT_LOCKED: i32 = 64
+priv const LAYOUT_EFFECTIVE: i32 = 128
+/// evdev codes are xkb's less 8.
+priv const EVDEV_OFFSET: u32 = 8
+priv const PROT_READ: i32 = 1
+priv const MAP_PRIVATE: i32 = 2
+priv const MAP_FAILED: u64 = 0xffff_ffff_ffff_ffff
+
+/// Read the keymap in the first `size` bytes of file `fd`. The outer `.None` means it isn't a
+/// keymap; the inner one that libxkbcommon could not make a state for it.
+pub fn State.load(fd: i32, size: u32) -> Option<Option<State>> needs { Xkb, hyprvein.native.Sys } {
+    let .Some(ctx) = Xkb.context_new(0) else { return .None }
+    let text = hyprvein.native.Sys.mmap(0, size.to_u64(), PROT_READ, MAP_PRIVATE, fd, 0)
+    let parsed = if text == MAP_FAILED { Option<Keymap>.None } else { Xkb.keymap_new_from_string(ctx, text, KEYMAP_FORMAT_TEXT_V1, 0) }
+    if text != MAP_FAILED { let _ = hyprvein.native.Sys.munmap(text, size.to_u64()) }
+    Xkb.context_unref(ctx)
+    let .Some(map) = parsed else { return .None }
+    let state = Xkb.state_new(map)
+    Xkb.keymap_unref(map)
+    .Some(state)
+}
+
+/// What `zwp_virtual_keyboard_v1.modifiers` takes: depressed, latched and locked modifiers, and
+/// the layout.
+pub fn State.mods(s: State) -> [u32; 4] needs { Xkb } {
+    [
+        Xkb.state_serialize_mods(s, MODS_DEPRESSED),
+        Xkb.state_serialize_mods(s, MODS_LATCHED),
+        Xkb.state_serialize_mods(s, MODS_LOCKED),
+        Xkb.state_serialize_layout(s, LAYOUT_EFFECTIVE),
+    ]
+}
+
+/// Count evdev key `code` going down or up.
+pub fn State.press(s: State, code: u32, down: bool) needs { Xkb } {
+    let _ = Xkb.state_update_key(s, code + EVDEV_OFFSET, if down { 1 } else { 0 })
+}
+
+/// Lock Caps Lock if bit 0 is set and Num Lock if bit 1 is, unlocking them otherwise. Other
+/// modifiers stay as they are.
+pub fn State.set_locks(s: State, bits: u32) needs { Xkb } {
+    let map = Xkb.state_get_keymap(s)
+    let caps = Xkb.keymap_mod_get_mask(map, c"Lock")
+    let num = Xkb.keymap_mod_get_mask(map, c"Mod2")
+    let locked = Xkb.state_serialize_mods(s, MODS_LOCKED) & ~(caps | num)
+    if bits & 1 != 0 { locked |= caps }
+    if bits & 2 != 0 { locked |= num }
+    let depressed = Xkb.state_serialize_mods(s, MODS_DEPRESSED)
+    let latched = Xkb.state_serialize_mods(s, MODS_LATCHED)
+    let layout = Xkb.state_serialize_layout(s, LAYOUT_LOCKED)
+    let _ = Xkb.state_update_mask(s, depressed, latched, locked, 0, 0, layout)
+}
+
+pub fn State.unref(s: State) needs { Xkb } { Xkb.state_unref(s) }

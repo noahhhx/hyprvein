@@ -298,3 +298,21 @@ test "closing lets go of each device's interfaces, then the device, then disconn
     g.r.close(mut g.tx)
     assert g.tx.is_empty()
 }
+
+test "handing over motion allocates and copies no buffers" {
+    let g = crossing(8)
+    let s = std.bytes.Bytes.new()
+    for i in 0..100 {
+        m(mut s, PTR, 1, [.F(1.0), .F(0.5)])
+        m(mut s, PTR_DEV, 11, [.U(i.to_u32()), .L(1000 + i)])
+    }
+    let b = s.view_of()
+    let ev = hyprvein.native.Event {}
+    let (allocs, copies) = (std.perf.heap_allocs(), std.perf.buffer_copies())
+    let at: u64 = 0
+    let step = g.r.dispatch(b, mut at, b.len(), 5, mut g.q, mut g.tx)
+    let got: u64 = 0
+    while g.q.pop(mut ev) { got += 1 }
+    assert std.perf.heap_allocs() - allocs == 0 && std.perf.buffer_copies() - copies == 0
+    assert step == Step.More && got == 100 && ev.sent_us == 1099
+}
