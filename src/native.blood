@@ -105,7 +105,6 @@ pub extern service Sys {
     fn getpid() -> i32 = "getpid"
 }
 
-/// Everything outside Blood that a session calls.
 pub layer Os = { std.os.Libc, std.sys.ProcSys, std.os.EpollSys, Sys, hyprvein.xkb.Xkb }
 
 priv const AF_UNIX: i32 = 1
@@ -141,7 +140,6 @@ priv const MAP_PRIVATE_ANON: i32 = 0x22
 priv const MAP_FAILED: u64 = 0xffff_ffff_ffff_ffff
 priv const SUN_PATH: u64 = 108
 
-/// Requests waiting to be sent.
 priv const TX_CAP: u64 = 65_536
 /// One read of Wayland events, staged in `page` because the descriptors come with them.
 priv const RX_READ: u64 = 16_384
@@ -166,7 +164,8 @@ pub struct Session {
     priv rx_end: u64 = 0
     priv rx_fds: Vec<i32> = []
     priv page: u64 = 0
-    /// What each object is, by id, and whether we let it go.
+    /// What each object is, by id, and whether we let it go. Ids count up from 2 and are never
+    /// reused, because the compositor refuses an id that skips ahead.
     priv kinds: Vec<hyprvein.wayland.Kind> = [hyprvein.wayland.Kind.Free, hyprvein.wayland.Kind.Display]
     priv gone: Vec<bool> = [false, false]
     priv sync_id: u32 = 0
@@ -221,8 +220,6 @@ priv fn close_fd(fd: i32) needs { std.os.Libc } {
     if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) }
 }
 
-priv fn errno_of(e: std.os.Errno) -> i32 { e.code }
-
 /// `struct sockaddr_un` for `path`, `len` bytes long.
 priv fn unix_addr(path: str, len: u64) -> Vec<u8> {
     let a: Vec<u8> = Vec.filled(len, 0)
@@ -231,8 +228,6 @@ priv fn unix_addr(path: str, len: u64) -> Vec<u8> {
     for i in 0..std.num.min(p.len(), std.num.min(SUN_PATH - 1, len - 3)) { a[2 + i] = p[i] }
     a
 }
-
-// Wayland objects and requests.
 
 priv fn Session.new_object(mut s: Session, k: hyprvein.wayland.Kind) -> u32 {
     s.kinds.push(k)
@@ -304,12 +299,12 @@ priv fn Session.flush_all(mut s: Session) -> bool needs { Os } {
         let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), -1) catch {
             std.os.Errno { code } => if code == std.os.EINTR { 0 } else { -1 },
         }
-        if n < 0 || p.items[0].revents & POLLOUT == 0 && n > 0 { return false }
+        if n < 0 { return false }
+        // Hung up or failed rather than writable.
+        if n > 0 && p.items[0].revents & POLLOUT == 0 { return false }
     }
     true
 }
-
-// Reading Wayland events.
 
 /// Read once. Bytes received, 0 at the end of the stream, -1 when nothing is waiting and -2 on
 /// an error.
@@ -587,8 +582,6 @@ priv fn Session.start(mut s: Session) -> bool needs { Os, std.sys.Clock, std.sys
     true
 }
 
-// EI.
-
 /// Read what EI sent and handle it: captured input, stamped when it was read, and the barrier for
 /// each new pointer device.
 priv fn Session.ei_service(mut s: Session) needs { Os, std.sys.Clock, std.sys.Stdio } {
@@ -733,8 +726,6 @@ priv fn Session.place_barrier(mut s: Session, d: u64, now: u64) needs { Os, std.
     if !s.roundtrip() { s.dead = true }
     s.q.push(Event { kind: READY, code: b.len, x: b.x1.to_f64(), y: b.y1.to_f64() }, now)
 }
-
-// The session's API.
 
 /// Talk to one peer. Connecting the socket makes the kernel drop packets from anyone else.
 pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16) -> i32 needs { Os } {
@@ -912,8 +903,6 @@ pub fn Session.set_locks(mut s: Session, bits: u32) needs { Os } {
     if s.xkb is .Some(state) { state.set_locks(bits) }
     s.send_mods(true)
 }
-
-// Locks, from Hyprland's socket.
 
 /// The text after `"key":` in `data[from..to]`, past any blanks.
 priv fn field(data: [u8], from: u64, to: u64, key: str) -> Option<u64> {
