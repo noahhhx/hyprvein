@@ -1,0 +1,79 @@
+namespace hyprvein.wayland
+
+priv fn words_of(b: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..b.len() / 4 { out.push(std.bytes.load_u32_le(b, i * 4)) }
+    out
+}
+
+test "a bind carries the name, the interface as a padded string, the version and the new id" {
+    let out = std.bytes.Bytes.new()
+    let at = begin(mut out, 5, REGISTRY_BIND)
+    out.push_u32_le(42)
+    hyprvein.words.string(mut out, b"wl_seat")
+    out.push_u32_le(3)
+    out.push_u32_le(7)
+    finish(mut out, at)
+    // "wl_seat" and its NUL fill exactly two words.
+    assert words_of(out) == [5, 32 << 16, 42, 8, 0x735f_6c77, 0x0074_6165, 3, 7]
+    let odd = std.bytes.Bytes.new()
+    hyprvein.words.string(mut odd, b"hyprvein-1-2")
+    assert odd.len() == 20 && odd.byte(16) == 0 && odd.byte(19) == 0
+}
+
+test "word requests put their size beside the opcode" {
+    let out = std.bytes.Bytes.new()
+    request(mut out, 9, POINTER_MOTION, [1000, 256, 0xffff_ff00])
+    request(mut out, 9, POINTER_FRAME, [])
+    assert words_of(out) == [9, 20 << 16, 1000, 256, 0xffff_ff00, 9, 8 << 16 | 4]
+}
+
+test "a message read in pieces waits for the rest, and a malformed one is refused" {
+    let msg = std.bytes.Bytes.new()
+    request(mut msg, 12, CAPTURE_ACTIVATED, [3, 100, 200, 0])
+    let b = msg.view_of()
+    assert peek(b, 0, 4) == Peek.More
+    assert peek(b, 0, 23) == Peek.More
+    assert peek(b, 0, 24) == Peek.Msg(Header { id: 12, opcode: 2, size: 24 })
+    let tiny = std.bytes.Bytes.new()
+    tiny.push_u32_le(1)
+    tiny.push_u32_le(4 << 16)
+    assert peek(tiny, 0, 8) == Peek.Bad
+    let ragged = std.bytes.Bytes.new()
+    ragged.push_u32_le(1)
+    ragged.push_u32_le(10 << 16)
+    assert peek(ragged, 0, 8) == Peek.Bad
+    let huge = std.bytes.Bytes.new()
+    huge.push_u32_le(1)
+    huge.push_u32_le(8192 << 16)
+    assert peek(huge, 0, 8) == Peek.Bad
+}
+
+test "arguments past the end of their message, or a string without its NUL, are malformed" {
+    let m = std.bytes.Bytes.new()
+    let at = begin(mut m, 1, DISPLAY_ERROR)
+    m.push_u32_le(7)
+    m.push_u32_le(3)
+    hyprvein.words.string(mut m, b"bad thing")
+    finish(mut m, at)
+    let assert .Msg(h) = peek(m, 0, m.len())
+    let c = args(0, h)
+    assert c.u32(m) == 7 && c.u32(m) == 3
+    let (from, to) = c.string(m)
+    assert m.view_of()[from..to].eq(b"bad thing") && !c.bad && c.at == c.end
+    assert c.u32(m) == 0 && c.bad
+    // Overwrite the NUL.
+    m.set(29, 'x')
+    let again = args(0, h)
+    let _ = again.u32(m)
+    let _ = again.u32(m)
+    let _ = again.string(m)
+    assert again.bad
+    // A length running past the message.
+    m.put_u32_le(16, 99)
+    let long = args(0, h)
+    let _ = long.u32(m)
+    let _ = long.u32(m)
+    let _ = long.string(m)
+    assert long.bad
+}

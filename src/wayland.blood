@@ -1,0 +1,163 @@
+/// Wayland's wire format, and the interfaces hyprvein talks to.
+///
+/// A message is a word naming the object, a word holding size << 16 | opcode, then the
+/// arguments. File descriptors travel beside the bytes, in order. An opcode is the message's
+/// index in its interface: the wl_* ones from wayland.xml (1.26), the capture session from
+/// hyprland-input-capture-v1.xml (hyprland-protocols 0.8.0), the pointer from
+/// wlr-virtual-pointer-unstable-v1.xml (wlr-protocols) and the keyboard from
+/// virtual-keyboard-unstable-v1.xml (Hyprland 0.57.2's protocols/).
+namespace hyprvein.wayland
+
+pub const DISPLAY: u32 = 1
+/// Ids we make count up from here, one at a time, because the compositor refuses an id that
+/// skips ahead.
+pub const FIRST_ID: u32 = 2
+pub const HEADER: u64 = 8
+/// libwayland's limit on one message.
+pub const MAX_MESSAGE: u64 = 4096
+
+pub const DISPLAY_SYNC: u32 = 0
+pub const DISPLAY_GET_REGISTRY: u32 = 1
+pub const REGISTRY_BIND: u32 = 0
+pub const SEAT_GET_KEYBOARD: u32 = 1
+/// Since version 3.
+pub const KEYBOARD_RELEASE: u32 = 0
+pub const POINTER_MANAGER_CREATE: u32 = 0
+pub const POINTER_MANAGER_DESTROY: u32 = 1
+pub const POINTER_MOTION: u32 = 0
+pub const POINTER_BUTTON: u32 = 2
+pub const POINTER_AXIS: u32 = 3
+pub const POINTER_FRAME: u32 = 4
+pub const POINTER_AXIS_SOURCE: u32 = 5
+pub const POINTER_AXIS_STOP: u32 = 6
+pub const POINTER_DESTROY: u32 = 8
+pub const KEYBOARD_MANAGER_CREATE: u32 = 0
+pub const KEYBOARD_KEYMAP: u32 = 0
+pub const KEYBOARD_KEY: u32 = 1
+pub const KEYBOARD_MODIFIERS: u32 = 2
+pub const KEYBOARD_DESTROY: u32 = 3
+pub const CAPTURE_MANAGER_CREATE: u32 = 0
+pub const CAPTURE_CLEAR_BARRIERS: u32 = 0
+pub const CAPTURE_ADD_BARRIER: u32 = 1
+pub const CAPTURE_ENABLE: u32 = 2
+pub const CAPTURE_DISABLE: u32 = 3
+pub const CAPTURE_RELEASE: u32 = 4
+/// Since version 2.
+pub const CAPTURE_DESTROY: u32 = 5
+
+pub const DISPLAY_ERROR: u32 = 0
+pub const REGISTRY_GLOBAL: u32 = 0
+pub const CALLBACK_DONE: u32 = 0
+pub const KEYMAP: u32 = 0
+pub const CAPTURE_EIS_FD: u32 = 0
+pub const CAPTURE_ACTIVATED: u32 = 2
+pub const CAPTURE_DEACTIVATED: u32 = 3
+
+/// `wl_keyboard.keymap_format.xkb_v1`
+pub const KEYMAP_XKB: u32 = 1
+/// `wl_pointer.axis`
+pub const VERTICAL: u32 = 0
+pub const HORIZONTAL: u32 = 1
+/// `wl_pointer.axis_source`
+pub const WHEEL: u32 = 0
+pub const FINGER: u32 = 1
+
+/// What an object is. Its id indexes a table of these.
+@derive(Copy, Eq)
+pub enum Kind {
+    Free
+    Display
+    Registry
+    Callback
+    Seat
+    Keyboard
+    PointerManager
+    Pointer
+    KeyboardManager
+    VirtualKeyboard
+    CaptureManager
+    Capture
+}
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Free => "",
+        .Display => "wl_display",
+        .Registry => "wl_registry",
+        .Callback => "wl_callback",
+        .Seat => "wl_seat",
+        .Keyboard => "wl_keyboard",
+        .PointerManager => "zwlr_virtual_pointer_manager_v1",
+        .Pointer => "zwlr_virtual_pointer_v1",
+        .KeyboardManager => "zwp_virtual_keyboard_manager_v1",
+        .VirtualKeyboard => "zwp_virtual_keyboard_v1",
+        .CaptureManager => "hyprland_input_capture_manager_v1",
+        .Capture => "hyprland_input_capture_v1",
+    }
+}
+
+/// How many events the interface has.
+pub fn Kind.events(k: Kind) -> u32 {
+    match k {
+        .Display => 2,
+        .Registry => 2,
+        .Callback => 1,
+        .Seat => 2,
+        .Keyboard => 6,
+        .Capture => 4,
+        _ => 0,
+    }
+}
+
+/// How many file descriptors come with event `opcode`.
+pub fn Kind.fds(k: Kind, opcode: u32) -> u64 {
+    if (k == Kind.Keyboard && opcode == KEYMAP) || (k == Kind.Capture && opcode == CAPTURE_EIS_FD) { 1 } else { 0 }
+}
+
+/// Append a request whose arguments are all words.
+pub fn request(mut out: std.bytes.Bytes, id: u32, opcode: u32, args: [u32]) {
+    out.push_u32_le(id)
+    out.push_u32_le((HEADER + 4 * args.len()).to_u32() << 16 | opcode)
+    for a in args { out.push_u32_le(a) }
+}
+
+/// Start a request with other arguments, to be closed by `finish`.
+pub fn begin(mut out: std.bytes.Bytes, id: u32, opcode: u32) -> u64 {
+    let at = out.len()
+    out.push_u32_le(id)
+    out.push_u32_le(opcode)
+    at
+}
+
+pub fn finish(mut out: std.bytes.Bytes, at: u64) {
+    let opcode = std.bytes.load_u32_le(out.view_of(), at + 4) & 0xffff
+    out.put_u32_le(at + 4, (out.len() - at).to_u32() << 16 | opcode)
+}
+
+@derive(Copy, Eq)
+pub struct Header {
+    pub id: u32
+    pub opcode: u32
+    pub size: u64
+}
+
+@derive(Copy, Eq)
+pub enum Peek {
+    /// Not all of the message has arrived.
+    More
+    Bad
+    Msg(Header)
+}
+
+/// The message starting at `data[at]`, of the bytes up to `end`.
+pub fn peek(data: [u8], at: u64, end: u64) -> Peek {
+    if end - at < HEADER { return .More }
+    let word = std.bytes.load_u32_le(data, at + 4)
+    let size = (word >> 16).to_u64()
+    if size < HEADER || size % 4 != 0 || size > MAX_MESSAGE { return .Bad }
+    if end - at < size { return .More }
+    .Msg(Header { id: std.bytes.load_u32_le(data, at), opcode: word & 0xffff, size })
+}
+
+/// The arguments of the message starting at `at`.
+pub fn args(at: u64, h: Header) -> hyprvein.words.Cursor { hyprvein.words.Cursor { at: at + HEADER, end: at + h.size } }
