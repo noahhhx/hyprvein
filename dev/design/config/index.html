@@ -821,7 +821,7 @@
 <p>Hyprland moved to Lua for its rules, layouts and events. Its author kept the smaller hypr* tools on a plain format, because they "do not need a turing-complete scripting language". hyprvein is one of the smaller tools.</p>
 <h2 id="room-to-grow">Room to grow</h2>
 <ul>
-<li><code>[[peers]]</code> is a list, though hyprvein shares with one computer today. More computers won't change the format.</li>
+<li><code>[[peers]]</code> is a list with one table for each computer. Each computer has its own edge, so the list holds four at most.</li>
 <li>Each table covers one subject, so a new feature adds a table or a key and old files still work.</li>
 <li>Unknown names are errors, so a typo can't be ignored.</li>
 </ul>

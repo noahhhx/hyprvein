@@ -661,15 +661,15 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#002-2027-01-01" class="md-nav__link">
+  <a href="#unreleased" class="md-nav__link">
     <span class="md-ellipsis">
       
-        0.0.2 - 2027-01-01
+        Unreleased
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="0.0.2 - 2027-01-01">
+    <nav class="md-nav" aria-label="Unreleased">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -700,6 +700,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#002-2027-01-01" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0.0.2 - 2027-01-01
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="0.0.2 - 2027-01-01">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#added_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Added
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#changed_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changed
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#001-2026-12-31" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -712,7 +751,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#added_1" class="md-nav__link">
+  <a href="#added_2" class="md-nav__link">
     <span class="md-ellipsis">
       
         Added
@@ -762,15 +801,15 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#002-2027-01-01" class="md-nav__link">
+  <a href="#unreleased" class="md-nav__link">
     <span class="md-ellipsis">
       
-        0.0.2 - 2027-01-01
+        Unreleased
       
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="0.0.2 - 2027-01-01">
+    <nav class="md-nav" aria-label="Unreleased">
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
@@ -801,6 +840,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#002-2027-01-01" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        0.0.2 - 2027-01-01
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="0.0.2 - 2027-01-01">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#added_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Added
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#changed_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changed
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#001-2026-12-31" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -813,7 +891,7 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#added_1" class="md-nav__link">
+  <a href="#added_2" class="md-nav__link">
     <span class="md-ellipsis">
       
         Added
@@ -849,21 +927,33 @@
 
 
 <h1 id="changelog">Changelog</h1>
-<h2 id="002-2027-01-01"><a href="https://github.com/noahhhx/hyprvein/releases/tag/v0.0.2">0.0.2</a> - 2027-01-01</h2>
+<h2 id="unreleased">Unreleased</h2>
 <h3 id="added">Added</h3>
+<ul>
+<li>Share one computer's mouse and keyboard with several others, one for each screen edge. Write a <code>[[peers]]</code> for each computer in the config file, and <code>hyprvein share</code> connects to all of them. One computer going offline doesn't affect the others.</li>
+<li>Each computer's cursor goes only to its neighbours. A mouse that has crossed into one computer can't pass through it to a third.</li>
+</ul>
+<h3 id="changed">Changed</h3>
+<ul>
+<li>The config file refuses two <code>[[peers]]</code> with the same address or the same edge, and says which entries clash.</li>
+<li><code>hyprvein pair</code> with no address needs exactly one <code>[[peers]]</code> in the config file. With several, it lists them and asks you to name one.</li>
+<li><code>hyprvein share</code> says which computer each line is about, for example <code>connected to 192.168.1.20</code>.</li>
+</ul>
+<h2 id="002-2027-01-01"><a href="https://github.com/noahhhx/hyprvein/releases/tag/v0.0.2">0.0.2</a> - 2027-01-01</h2>
+<h3 id="added_1">Added</h3>
 <ul>
 <li>A config file, <code>~/.config/hyprvein/config.toml</code>. It sets the other computer, its edge, the hotkey, the port, timeouts and more. With it, <code>hyprvein pair</code> and <code>hyprvein share</code> need no arguments. See <a href="https://noahhhx.github.io/hyprvein/latest/config/">Configuration</a>.</li>
 <li><code>hyprvein config</code> checks the file and prints every setting in use. <code>--config FILE</code> uses another file.</li>
 <li>Documentation at <a href="https://noahhhx.github.io/hyprvein/">https://noahhhx.github.io/hyprvein/</a>, with a version for each release.</li>
 </ul>
-<h3 id="changed">Changed</h3>
+<h3 id="changed_1">Changed</h3>
 <ul>
 <li><code>hyprvein share</code> refuses words it doesn't know. It used to ignore them.</li>
 <li>hyprvein no longer needs libei or libwayland-client. It now talks to Hyprland directly, and all its C code is gone. libxkbcommon is the only library it needs besides glibc.</li>
 </ul>
 <h2 id="001-2026-12-31"><a href="https://github.com/noahhhx/hyprvein/releases/tag/v0.0.1">0.0.1</a> - 2026-12-31</h2>
 <p>First release.</p>
-<h3 id="added_1">Added</h3>
+<h3 id="added_2">Added</h3>
 <ul>
 <li>Share one mouse between two Hyprland computers. Push the cursor off a screen edge and it appears on the other computer. Buttons and scrolling work there too.</li>
 <li>Share the keyboard. Every key goes to the computer that shows the cursor, Hyprland shortcuts included.</li>

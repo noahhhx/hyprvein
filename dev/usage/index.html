@@ -379,6 +379,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Share the mouse and keyboard">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#several-computers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several computers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -771,6 +788,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Share the mouse and keyboard">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#several-computers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several computers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -842,6 +876,10 @@ hyprvein<span class="w"> </span>share<span class="w"> </span>left<span class="w"
 <p>Push the cursor through that edge. It appears on the other computer, at the same point along the edge. Everything you type goes there too, shortcuts included. Buttons and scrolling work as well.</p>
 <p>The edge can be <code>left</code>, <code>right</code>, <code>top</code> or <code>bottom</code>.</p>
 <p>To stop typing these, put them in the <a href="../config/">config file</a>. Then run <code>hyprvein share</code> alone.</p>
+<h3 id="several-computers">Several computers</h3>
+<p>One computer can share with up to four others, one for each edge. Say a laptop sits left of your desktop, and a tablet sits right of it. On the desktop, put a <code>[[peers]]</code> for each in the <a href="../config/#several-computers">config file</a> and pair with each. The laptop and the tablet each name only the desktop, through the edge that faces it. Then run <code>hyprvein share</code> on all three.</p>
+<p>The cursor moves only between neighbours. Once it is on the laptop, it can't carry on to the tablet through the desktop. Push it back to the desktop first.</p>
+<p>If one computer goes offline, its edge stops capturing and the others carry on.</p>
 <h2 id="bring-the-cursor-back">Bring the cursor back</h2>
 <p>Press <strong>Ctrl+Super+Escape</strong>, with either left or right Ctrl and Super. The cursor returns to the computer whose mouse and keyboard you are using. Pushing the cursor back through the edge it came in by works too. You can <a href="../config/#keys-for-release">choose another hotkey</a>.</p>
 <h2 id="reference">Reference</h2>
@@ -864,11 +902,11 @@ hyprvein bench N [spin]
 </tr>
 <tr>
 <td><code>pair</code></td>
-<td>Pair with the computer at <code>PEER_IP</code>, or the one in the config file. Run it on both.</td>
+<td>Pair with the computer at <code>PEER_IP</code>, or the one in the config file. With several in the file, name one. Run it on both.</td>
 </tr>
 <tr>
 <td><code>share</code></td>
-<td>Move the cursor to <code>PEER_IP</code> when it goes through <code>EDGE</code>. The keyboard follows the cursor. Without them, use the config file.</td>
+<td>Move the cursor to <code>PEER_IP</code> when it goes through <code>EDGE</code>. The keyboard follows the cursor. Without them, share with every computer in the config file.</td>
 </tr>
 <tr>
 <td><code>config</code></td>
@@ -890,8 +928,8 @@ hyprvein bench N [spin]
 </table>
 <h2 id="when-something-goes-wrong">When something goes wrong</h2>
 <p><strong>The address of a computer changed.</strong> Pairing goes by address. Pair again.</p>
-<p><strong>The peer went silent.</strong> After 0.5 seconds the mouse returns, and held buttons and keys are released. After 3 seconds the edge stops capturing until the peer is back. Both times are <a href="../config/#settings">settings</a>.</p>
-<p><strong>Nothing connects.</strong> Open UDP port 4343 on both computers. If you set another port, set it on both.</p>
+<p><strong>The peer went silent.</strong> After 0.5 seconds the mouse returns, and held buttons and keys are released. After 3 seconds the edge stops capturing until the peer is back. Both times are <a href="../config/#settings">settings</a>. Each computer has its own timers, so the others aren't affected.</p>
+<p><strong>Nothing connects.</strong> Open UDP port 4343 on every computer. If you set another port, set it on all of them.</p>
 <p><strong>You changed the keyboard layout.</strong> hyprvein reads the layout once, at start. Restart it.</p>
 
 

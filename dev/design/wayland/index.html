@@ -652,6 +652,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#sockets-to-the-peers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sockets to the peers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#keeping-it-fast" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -758,6 +769,17 @@
     <span class="md-ellipsis">
       
         Matching libei
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#sockets-to-the-peers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Sockets to the peers
       
     </span>
   </a>
@@ -883,6 +905,9 @@
 <h2 id="matching-libei">Matching libei</h2>
 <p>The EI receiver does what libei 1.6.0 does, so Hyprland sees the same client. It offers the same interface versions, except for the absolute pointer, touchscreen, and text, which hyprvein doesn't use.</p>
 <p>Like libei, it holds input until its device's frame and stamps it with the frame's time. It ends the connection on input from a device that isn't emulating.</p>
+<h2 id="sockets-to-the-peers">Sockets to the peers</h2>
+<p>Each peer has its own UDP socket, all on the same port and connected to that peer's address. Sharing it takes <code>SO_REUSEADDR</code>, which is on only while another of them is being bound. So a second hyprvein, or <code>hyprvein pair</code>, finds the port taken.</p>
+<p><code>wait</code> polls every socket in one call. It says only that some packet is waiting, and the event loop reads each socket until it is empty, at most 64 packets each.</p>
 <h2 id="keeping-it-fast">Keeping it fast</h2>
 <ul>
 <li>Requests queue in one buffer per socket and go out in one <code>send</code> per flush.</li>

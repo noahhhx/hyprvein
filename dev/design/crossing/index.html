@@ -544,6 +544,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#several-computers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several computers
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -808,6 +819,17 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#several-computers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several computers
+      
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -829,7 +851,7 @@
 
 
 <h1 id="crossing-screens">Crossing screens</h1>
-<p>Both computers use the same UDP port, 4343 unless you change it. Each packet carries one batch of input.</p>
+<p>Every computer uses the same UDP port, 4343 unless you change it. Each packet carries one batch of input.</p>
 <h2 id="arriving">Arriving</h2>
 <p>The cursor enters at the same point along the edge, in proportion, so the screens can differ in size.</p>
 <p>Caps Lock and Num Lock cross first. Without Num Lock, the numpad would act as arrow keys.</p>
@@ -845,6 +867,18 @@
 <p>A crossing also ends when you press the hotkey, when Hyprland takes the mouse back, or when hyprvein quits. The other computer then releases every key and button at once, and the cursor lands where it left. If that message is lost, the silence rule below does the same.</p>
 <h2 id="losing-the-other-computer">Losing the other computer</h2>
 <p>After 0.5 seconds of silence, the mouse returns, and held buttons and keys are released. After 3 seconds, the edge stops capturing until the other computer is back. Both times, and the 10 ms above, are <a href="../../config/#settings">settings</a>.</p>
+<h2 id="several-computers">Several computers</h2>
+<p>One computer can share with up to four, one for each edge. Each has its own connection, so it has its own handshake, its own hello and its own silence timers. One going offline switches off its edge and leaves the others alone.</p>
+<p>Each connection has its own UDP socket on the shared port, connected to that computer's address. The kernel then hands every packet to the socket of the computer that sent it, and a computer that is gone can't fill the send buffer of another.</p>
+<p>There is one mouse, so at most one crossing is on at a time. Either our mouse is on one computer, or one computer's mouse is here.</p>
+<ul>
+<li>Acknowledgements, returns and silence count only on the computer the crossing is on. A stray packet from another computer is ignored.</li>
+<li>A crossing in from one computer while another computer's mouse is here, or ours is away, takes over. The other computer is told that its mouse is back, or that we are done. The last to arrive wins, because the computers' clocks may differ. Only when two computers cross the same edge at once do they compare times, and the newer crossing wins.</li>
+<li>While a computer's mouse is here, only its edge captures. The cursor stops at the others.</li>
+<li>The cursor goes only to a direct neighbour. Nothing a computer sends is passed to a third one. A mouse that has crossed in can't carry on through another edge.</li>
+<li>Hyprland captures every armed edge through one session. Each edge has its own barrier, so the activation says which edge was crossed.</li>
+<li>Quitting ends whichever crossing is on, and tells that computer.</li>
+</ul>
 
 
 
