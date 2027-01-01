@@ -1,0 +1,211 @@
+/// A chord written the way Hyprland writes a bind: modifiers and then one key, joined by `+`,
+/// as in `CTRL + SUPER + Escape`. It is what ends a crossing, and is set by `keys.release`.
+namespace hyprvein.chord
+
+/// The modifiers wanted, as bits of `CTRL`, `SHIFT`, `ALT` and `SUPER`, and the key that
+/// completes the chord, as its evdev code.
+@derive(Copy, Eq)
+pub struct Chord {
+    mods: u8
+    key: u32
+}
+
+/// The chord that is true unless `keys.release` says otherwise.
+pub const DEFAULT: Chord = Chord { mods: 1 | 8, key: 1 }
+
+/// Why a chord cannot be used, as the end of a sentence that begins with its setting's name.
+pub struct Bad { why: str }
+
+/// A modifier as written, its bit in `Chord.mods`, and the evdev codes of its left and right key.
+priv struct Modifier {
+    name: str
+    bit: u8
+    left: u32
+    right: u32
+}
+
+priv const MODS: [Modifier; 4] = [
+    Modifier { name: "CTRL", bit: 1, left: 29, right: 97 },
+    Modifier { name: "SHIFT", bit: 2, left: 42, right: 54 },
+    Modifier { name: "ALT", bit: 4, left: 56, right: 100 },
+    Modifier { name: "SUPER", bit: 8, left: 125, right: 126 },
+]
+
+/// Keys by name, with their evdev codes from linux/input-event-codes.h. A key is written back
+/// under the first name it has here, and names match in any case.
+priv const KEYS: [(str, u32); 110] = [
+    ("Escape", 1),
+    ("Esc", 1),
+    ("1", 2),
+    ("2", 3),
+    ("3", 4),
+    ("4", 5),
+    ("5", 6),
+    ("6", 7),
+    ("7", 8),
+    ("8", 9),
+    ("9", 10),
+    ("0", 11),
+    ("Minus", 12),
+    ("Equal", 13),
+    ("Backspace", 14),
+    ("Tab", 15),
+    ("Q", 16),
+    ("W", 17),
+    ("E", 18),
+    ("R", 19),
+    ("T", 20),
+    ("Y", 21),
+    ("U", 22),
+    ("I", 23),
+    ("O", 24),
+    ("P", 25),
+    ("BracketLeft", 26),
+    ("BracketRight", 27),
+    ("Return", 28),
+    ("Enter", 28),
+    ("A", 30),
+    ("S", 31),
+    ("D", 32),
+    ("F", 33),
+    ("G", 34),
+    ("H", 35),
+    ("J", 36),
+    ("K", 37),
+    ("L", 38),
+    ("Semicolon", 39),
+    ("Apostrophe", 40),
+    ("Grave", 41),
+    ("Backslash", 43),
+    ("Z", 44),
+    ("X", 45),
+    ("C", 46),
+    ("V", 47),
+    ("B", 48),
+    ("N", 49),
+    ("M", 50),
+    ("Comma", 51),
+    ("Period", 52),
+    ("Slash", 53),
+    ("KP_Multiply", 55),
+    ("Space", 57),
+    ("Caps_Lock", 58),
+    ("F1", 59),
+    ("F2", 60),
+    ("F3", 61),
+    ("F4", 62),
+    ("F5", 63),
+    ("F6", 64),
+    ("F7", 65),
+    ("F8", 66),
+    ("F9", 67),
+    ("F10", 68),
+    ("Num_Lock", 69),
+    ("Scroll_Lock", 70),
+    ("KP_7", 71),
+    ("KP_8", 72),
+    ("KP_9", 73),
+    ("KP_Subtract", 74),
+    ("KP_4", 75),
+    ("KP_5", 76),
+    ("KP_6", 77),
+    ("KP_Add", 78),
+    ("KP_1", 79),
+    ("KP_2", 80),
+    ("KP_3", 81),
+    ("KP_0", 82),
+    ("KP_Decimal", 83),
+    ("F11", 87),
+    ("F12", 88),
+    ("KP_Enter", 96),
+    ("KP_Divide", 98),
+    ("Print", 99),
+    ("Home", 102),
+    ("Up", 103),
+    ("Page_Up", 104),
+    ("Left", 105),
+    ("Right", 106),
+    ("End", 107),
+    ("Down", 108),
+    ("Page_Down", 109),
+    ("Insert", 110),
+    ("Delete", 111),
+    ("Pause", 119),
+    ("Menu", 127),
+    ("F13", 183),
+    ("F14", 184),
+    ("F15", 185),
+    ("F16", 186),
+    ("F17", 187),
+    ("F18", 188),
+    ("F19", 189),
+    ("F20", 190),
+    ("F21", 191),
+    ("F22", 192),
+    ("F23", 193),
+    ("F24", 194),
+]
+
+priv fn modifier(name: str) -> Option<Modifier> {
+    let wanted = if std.text.eq_ignore_ascii_case(name, "CONTROL") { "CTRL" } else { name }
+    for m in MODS {
+        if std.text.eq_ignore_ascii_case(wanted, m.name) { return .Some(m.clone()) }
+    }
+    .None
+}
+
+priv fn key_named(name: str) -> Option<u32> {
+    for k in KEYS {
+        if std.text.eq_ignore_ascii_case(name, k.0) { return .Some(k.1) }
+    }
+    .None
+}
+
+/// A chord from text like `CTRL + SUPER + Escape`: any modifiers, each once, then one key.
+pub fn parse(text: str) -> Chord fails { Bad } {
+    if text.trim().is_empty() { fail Bad { why: "is empty: write it like \"CTRL + SUPER + Escape\"" } }
+    let parts = text.split("+").map { p => p.trim() }
+    if parts.contains("") {
+        fail Bad { why: "has nothing between two + signs, or at an end: write it like \"CTRL + SUPER + Escape\"" }
+    }
+    let last = parts[parts.len() - 1]
+    if modifier(last) is .Some(m) {
+        fail Bad { why: "must end with a key, not the modifier ${m.name}: write it like \"CTRL + SUPER + Escape\"" }
+    }
+    let .Some(key) = key_named(last) else {
+        fail Bad { why: "ends with \"$last\", which is not a key hyprvein knows. Use a letter, a digit, F1 to F24, or a name like Escape, Space, Return, Tab, Print or Home" }
+    }
+    let mods: u8 = 0
+    for i in 0..parts.len() - 1 {
+        let .Some(m) = modifier(parts[i]) else {
+            fail Bad { why: "has \"${parts[i]}\" before the key, which is not a modifier: use CTRL, SHIFT, ALT or SUPER, and put the key last" }
+        }
+        if mods & m.bit != 0 { fail Bad { why: "names ${m.name} twice" } }
+        mods |= m.bit
+    }
+    Chord { mods, key }
+}
+
+/// The chord in the form `parse` takes.
+pub fn Chord.text(c: Chord) -> str {
+    let out = ""
+    for m in MODS {
+        if c.mods & m.bit != 0 { out.push("${m.name} + ") }
+    }
+    for k in KEYS {
+        if k.1 == c.key {
+            out.push(k.0)
+            break
+        }
+    }
+    out
+}
+
+/// For each modifier the chord wants, the evdev codes of its left and right key: holding either does.
+pub fn Chord.modifiers(c: Chord) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    for m in MODS {
+        if c.mods & m.bit != 0 { out.push((m.left, m.right)) }
+    }
+    out
+}
