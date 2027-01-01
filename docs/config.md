@@ -30,9 +30,11 @@ This example has every setting. All the values are the defaults, except for `[[p
 
 ### Keys for `release`
 
-Write modifiers first and one key last, joined with `+`, as in a Hyprland bind. Case doesn't matter. A single key with no modifier also works, for example `release = "Pause"`. That key then never reaches the other computer.
+Write modifiers first and one key last, joined with `+`, as in Hyprland's Lua binds. Case doesn't matter. A single key with no modifier also works, for example `release = "Pause"`. That key then never reaches the other computer.
 
-Letters and digits are written as they are. The other names follow the keyboard: `Escape`, `Tab`, `Space`, `Return`, `Pause`, `Scroll_Lock`, `F1` to `F24`, and so on.
+The modifiers are `CTRL`, `SHIFT`, `ALT` and `SUPER`. The keys are the letters, the digits, `F1` to `F24`, and these:
+
+`Escape`, `Esc`, `Minus`, `Equal`, `Backspace`, `Tab`, `BracketLeft`, `BracketRight`, `Return`, `Enter`, `Semicolon`, `Apostrophe`, `Grave`, `Backslash`, `Comma`, `Period`, `Slash`, `KP_Multiply`, `Space`, `Caps_Lock`, `Num_Lock`, `Scroll_Lock`, `KP_7`, `KP_8`, `KP_9`, `KP_Subtract`, `KP_4`, `KP_5`, `KP_6`, `KP_Add`, `KP_1`, `KP_2`, `KP_3`, `KP_0`, `KP_Decimal`, `KP_Enter`, `KP_Divide`, `Print`, `Home`, `Up`, `Page_Up`, `Left`, `Right`, `End`, `Down`, `Page_Down`, `Insert`, `Delete`, `Pause`, `Menu`.
 
 Names go by the key's place on a US keyboard, whatever your layout. On a French keyboard, `Q` is the key that types `a`.
 

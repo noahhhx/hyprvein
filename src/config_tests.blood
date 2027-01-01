@@ -31,7 +31,7 @@ test "an empty file is every default" {
     assert s.home == hyprvein.chord.DEFAULT
     assert s.port == 4343 && s.dscp == 46
     assert s.resend_us == 10_000 && s.return_us == 500_000 && s.offline_us == 3_000_000
-    assert !s.spin && !s.stats
+    assert !s.spin && !s.stats && s.crossings
 }
 
 test "the smallest useful file names a peer and leaves the rest alone" {
@@ -62,20 +62,21 @@ test "every setting can be set" {
         spin = true
 
         [log]
+        crossings = false
         stats = true
         """)?
     assert s.peers == [Peer { address: ip("10.0.0.7"), edge: .Bottom }]
     assert s.home == hyprvein.chord.parse("CTRL + ALT + Q")?
     assert s.port == 5000 && s.dscp == 0
     assert s.resend_us == 1000 && s.return_us == 250_000 && s.offline_us == 2_000_000
-    assert s.spin && s.stats
+    assert s.spin && s.stats && !s.crossings
 }
 
 test "the limits of every range are allowed" {
     let s = parse("[network]\nport = 65535\ndscp = 63\n[timeouts]\nresend_ms = 50\nreturn_ms = 1999\noffline_ms = 2000\n")?
     assert s.port == 65535 && s.dscp == 63 && s.resend_us == 50_000
-    let top = parse("[timeouts]\nreturn_ms = 59999\noffline_ms = 60000\n")?
-    assert top.return_us == 59_999_000 && top.offline_us == 60_000_000
+    let top = parse("[timeouts]\nreturn_ms = 10000\noffline_ms = 60000\n")?
+    assert top.return_us == 10_000_000 && top.offline_us == 60_000_000
     assert parse("[network]\nport = 1\n")?.port == 1
 }
 
@@ -116,8 +117,8 @@ test "a number out of range says the range and the number" {
     assert why("[network]\ndscp = 64\n") == "network.dscp must be 0 to 63, not 64"
     assert why("[timeouts]\nresend_ms = 0\n") == "timeouts.resend_ms must be 1 to 50, not 0"
     assert why("[timeouts]\nresend_ms = 51\n") == "timeouts.resend_ms must be 1 to 50, not 51"
-    assert why("[timeouts]\nreturn_ms = 249\n") == "timeouts.return_ms must be 250 to 60000, not 249"
-    assert why("[timeouts]\nreturn_ms = 60001\n") == "timeouts.return_ms must be 250 to 60000, not 60001"
+    assert why("[timeouts]\nreturn_ms = 249\n") == "timeouts.return_ms must be 250 to 10000, not 249"
+    assert why("[timeouts]\nreturn_ms = 10001\n") == "timeouts.return_ms must be 250 to 10000, not 10001"
     assert why("[timeouts]\noffline_ms = 1999\n") == "timeouts.offline_ms must be 2000 to 60000, not 1999"
     assert why("[timeouts]\noffline_ms = 60001\n") == "timeouts.offline_ms must be 2000 to 60000, not 60001"
 }
@@ -177,6 +178,7 @@ test "rendered settings read back the same" {
         offline_us: 60_000_000
         spin: true
         stats: true
+        crossings: false
     }
     assert parse(render(custom))? == custom
     for e in [hyprvein.Edge.Left, .Right, .Top, .Bottom] {
@@ -192,7 +194,7 @@ test "rendered text shows every setting" {
     assert text.contains("release = \"CTRL + SUPER + Escape\"")
     assert text.contains("port = 4343") && text.contains("dscp = 46")
     assert text.contains("resend_ms = 10") && text.contains("return_ms = 500") && text.contains("offline_ms = 3000")
-    assert text.contains("spin = false") && text.contains("stats = false")
+    assert text.contains("spin = false") && text.contains("stats = false") && text.contains("crossings = true")
 }
 
 test "the shipped example is the defaults plus its peer" {

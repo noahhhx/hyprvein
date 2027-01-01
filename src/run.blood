@@ -55,6 +55,11 @@ pub struct Node {
     rtt: Vec<u64> = []
 }
 
+/// Say that the cursor crossed, unless the settings ask for quiet.
+priv fn note(n: Node, line: str) needs { std.sys.Stdio } fails { Failed } {
+    if n.cfg.crossings { say(line)? }
+}
+
 /// Seal the packet in `n.out` and send it. Without a session there is nothing to send under.
 priv fn transmit(mut n: Node) needs { native.Os } {
     if n.chan.seal(n.out, mut n.sealed) { n.udp.send(n.sealed) }
@@ -163,7 +168,7 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock
             inject(mut n)?
             let epoch = n.rx.epoch
             send_head(mut n, wire.Head { kind: wire.RETURN, epoch, along })
-            say("handed back")?
+            note(n, "handed back")?
         } else {
             n.tx.start(native.epoch(), along)
             n.locks = n.s.locks()
@@ -171,7 +176,7 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock
             if n.early_id == ev.code { n.tx.motion(n.early_x, n.early_y) }
             n.since = native.now_us()
             n.dirty = true
-            say("crossed out")?
+            note(n, "crossed out")?
         }
     } else if ev.kind == native.LEAVE {
         if ev.code == n.id && n.captured {
@@ -192,7 +197,7 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock
             if n.tx.press(ev.kind, ev.code, ev.x != 0.0, ev.sent_us) {
                 let along = n.tx.along
                 come_home(mut n, along)?
-                say("came home")?
+                note(n, "came home")?
                 return
             }
         } else {
@@ -220,7 +225,7 @@ priv fn on_input(mut n: Node, head: wire.Head, data: [u8], now: u64) needs { nat
         n.rx.start(head.epoch)
         n.returned = head.along
         land(mut n, head.along)?
-        say("crossed in")?
+        note(n, "crossed in")?
     }
     n.fed = now
     n.rx.apply(head, data, mut n.ops)
@@ -245,12 +250,12 @@ priv fn on_packet(mut n: Node, data: [u8]) needs { native.Os, std.sys.Clock, std
         if n.rx.active && head.epoch == n.rx.epoch {
             n.rx.stop(mut n.ops)
             inject(mut n)?
-            say("the other computer ended the crossing")?
+            note(n, "the other computer ended the crossing")?
         }
     } else if head.kind == wire.RETURN {
         if n.tx.active && head.epoch == n.tx.epoch {
             land(mut n, head.along)?
-            say("came back")?
+            note(n, "came back")?
         }
     }
 }

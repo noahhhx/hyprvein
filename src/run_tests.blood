@@ -205,3 +205,14 @@ test "the default timings are the ones both computers were built around" {
     assert c.resend_us == 10_000 && c.return_us == 500_000 && c.offline_us == 3_000_000
     assert patience(crossing(c, 0)) == 100
 }
+
+test "crossings are announced unless the settings say not to" {
+    for (crossings, want) in [(true, "crossed out\n"), (false, "")] {
+        provide { std.sys.Stdio.Capture } {
+            let n = idle()
+            n.cfg = config.Settings { crossings }
+            note(n, "crossed out")?
+            assert std.sys.Stdio.Capture.stdout_text()? == want
+        }
+    }
+}

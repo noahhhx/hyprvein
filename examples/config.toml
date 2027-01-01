@@ -23,7 +23,8 @@ dscp = 46
 [timeouts]
 # Send again after this long without an answer (1 to 50).
 resend_ms = 10
-# Bring the cursor back when the other computer has been silent this long (250 to 60000).
+# Bring the cursor back when the other computer has been silent this long (250 to 10000). Keys and
+# buttons it was holding here are let go after the same time.
 return_ms = 500
 # Stop the edge from capturing after this much silence (2000 to 60000, and more than return_ms).
 offline_ms = 3000
@@ -33,5 +34,7 @@ offline_ms = 3000
 spin = false
 
 [log]
+# Print a line each time the cursor crosses.
+crossings = true
 # Print round-trip times to the other computer.
 stats = false

@@ -29,6 +29,7 @@ pub struct Settings {
     offline_us: u64 = 3_000_000
     spin: bool = false
     stats: bool = false
+    crossings: bool = true
 }
 
 // Reading. A `Table` is one TOML table being read: each reader notes the key it took, so what
@@ -163,7 +164,7 @@ pub fn parse(text: str) -> Settings fails { Problem } {
     }
     if root.sub("timeouts")? is .Some(timeouts) {
         if timeouts.millis("resend_ms", 1, 50)? is .Some(us) { s.resend_us = us }
-        if timeouts.millis("return_ms", 250, 60_000)? is .Some(us) { s.return_us = us }
+        if timeouts.millis("return_ms", 250, 10_000)? is .Some(us) { s.return_us = us }
         if timeouts.millis("offline_ms", 2000, 60_000)? is .Some(us) { s.offline_us = us }
         timeouts.done()?
     }
@@ -172,6 +173,7 @@ pub fn parse(text: str) -> Settings fails { Problem } {
         perf.done()?
     }
     if root.sub("log")? is .Some(log) {
+        if log.flag("crossings")? is .Some(b) { s.crossings = b }
         if log.flag("stats")? is .Some(b) { s.stats = b }
         log.done()?
     }
@@ -192,7 +194,7 @@ pub fn render(s: Settings) -> str {
     out.push("[network]\nport = ${s.port}\ndscp = ${s.dscp}\n\n")
     out.push("[timeouts]\nresend_ms = ${s.resend_us / 1000}\nreturn_ms = ${s.return_us / 1000}\noffline_ms = ${s.offline_us / 1000}\n\n")
     out.push("[performance]\nspin = ${s.spin}\n\n")
-    out.push("[log]\nstats = ${s.stats}\n")
+    out.push("[log]\ncrossings = ${s.crossings}\nstats = ${s.stats}\n")
     out
 }
 
