@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- Documentation at <https://noahhhx.github.io/hyprvein/>, with a version for each release.
+
 ### Changed
 
 - hyprvein no longer needs libei or libwayland-client. It now talks to Hyprland directly, and all its C code is gone. libxkbcommon is the only library it needs besides glibc.
