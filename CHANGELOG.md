@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Changed
+
+- hyprvein no longer needs libei or libwayland-client. It now talks to Hyprland directly, and all its C code is gone. libxkbcommon is the only library it needs besides glibc.
+
 ## [0.0.1] - 2026-12-31
 
 First release.
