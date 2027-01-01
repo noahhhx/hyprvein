@@ -170,7 +170,7 @@ pub enum Event {
     EisFd
     /// Hyprland (0.57.2) puts whole pixels in this protocol's fixed-point coordinates, both ways,
     /// without scaling them by 256. So neither `Activated` nor the `release` request converts.
-    Activated { id: u32, x: i32, y: i32 }
+    Activated { id: u32, barrier: u32, x: i32, y: i32 }
     Deactivated { id: u32 }
     Other
     /// Its arguments run past the end of the message.
@@ -202,8 +202,8 @@ pub fn decode(k: Kind, opcode: u32, data: [u8], move c: hyprvein.words.Cursor) -
         let id = c.u32(data)
         let x = c.i32(data)
         let y = c.i32(data)
-        let _barrier = c.u32(data)
-        Event.Activated { id, x, y }
+        let barrier = c.u32(data)
+        Event.Activated { id, barrier, x, y }
     } else if k == Kind.Capture && opcode == CAPTURE_DEACTIVATED {
         Event.Deactivated { id: c.u32(data) }
     } else {
