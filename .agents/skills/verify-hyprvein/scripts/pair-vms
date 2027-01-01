@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Pair the two lab VMs, which must have bin/hyprvein. Each is given the code the other shows.
+# Pair a with b, and with c when the lab has it. Every VM must have bin/hyprvein. Each of a pair is
+# given the code the other shows. The pairings run one after another, since pairing binds the port.
 set -euo pipefail
 cd "$(dirname "$0")/../../../.."
 
@@ -16,23 +17,33 @@ echo "$1" > /tmp/answer
 IN
 chmod +x "$tmp"/pair-*
 
-for v in a b; do
+have_c=false
+if vm/lab ssh c true 2>/dev/null; then have_c=true; fi
+nodes=(a b)
+if $have_c; then nodes+=(c); fi
+for v in "${nodes[@]}"; do
   vm/lab copy $v "$tmp/pair-run" bin/pair-run
   vm/lab copy $v "$tmp/pair-answer" bin/pair-answer
 done
-vm/lab start b pair bin/pair-run 192.168.77.1
-vm/lab start a pair bin/pair-run 192.168.77.2
+ip() { case $1 in a) echo 192.168.77.1;; b) echo 192.168.77.2;; c) echo 192.168.77.3;; esac; }
 
-code() { vm/lab logs "$1" pair | sed -n 's/^code on this computer: //p'; }
-for _ in $(seq 20); do
-  a=$(code a) b=$(code b)
-  if [ -n "$a" ] && [ -n "$b" ]; then break; fi
-  sleep 0.5
-done
-if [ -z "$a" ] || [ -z "$b" ]; then echo "pair-vms: no code shown" >&2; exit 1; fi
-echo "a shows: $a"
-echo "b shows: $b"
-vm/lab ssh a bin/pair-answer "$b"
-vm/lab ssh b bin/pair-answer "$a"
-sleep 1
-for v in a b; do vm/lab logs $v pair | grep -o 'paired with .*'; done
+code() { vm/lab logs "$1" "$2" | sed -n 's/^code on this computer: //p'; }
+pair() { # the other computer, which a is paired with
+  local x=$1 unit=pair-$1 a b
+  vm/lab start "$x" "$unit" bin/pair-run 192.168.77.1
+  vm/lab start a "$unit" bin/pair-run "$(ip "$x")"
+  for _ in $(seq 20); do
+    a=$(code a "$unit") b=$(code "$x" "$unit")
+    if [ -n "$a" ] && [ -n "$b" ]; then break; fi
+    sleep 0.5
+  done
+  if [ -z "$a" ] || [ -z "$b" ]; then echo "pair-vms: no code shown for a and $x" >&2; exit 1; fi
+  echo "a shows: $a"
+  echo "$x shows: $b"
+  vm/lab ssh a bin/pair-answer "$b"
+  vm/lab ssh "$x" bin/pair-answer "$a"
+  sleep 1
+  for v in a "$x"; do vm/lab logs $v "$unit" | grep -o 'paired with .*'; done
+}
+pair b
+if $have_c; then pair c; fi

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Two Hyprland VMs on a private LAN, with a mouse you can push around.
+"""Two or three Hyprland VMs on a private LAN, with a mouse you can push around.
 
 Motion, clicks, scrolling and keys enter through QEMU's emulated mouse and
 keyboard, so the guest sees them as hardware input. Set LAB_NAME to run a second, independent lab.
@@ -19,10 +19,10 @@ import time
 from pathlib import Path
 
 VM_DIR = Path(__file__).resolve().parent
-NODES = ("a", "b")
-PEER = {"a": "b", "b": "a"}
-LAN_MAC = {"a": "52:54:00:77:00:01", "b": "52:54:00:77:00:02"}
-LAN_IP = {"a": "192.168.77.1", "b": "192.168.77.2"}
+# The desk, left to right, is c a b. `up` boots a and b; `up --three` adds c.
+NODES = ("a", "b", "c")
+LAN_MAC = {"a": "52:54:00:77:00:01", "b": "52:54:00:77:00:02", "c": "52:54:00:77:00:03"}
+LAN_IP = {"a": "192.168.77.1", "b": "192.168.77.2", "c": "192.168.77.3"}
 STATE = (
     Path(os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/run-{os.getuid()}")
     / "hyprvein-lab"
@@ -32,6 +32,12 @@ STATE = (
 
 class LabError(Exception):
     pass
+
+
+def lab_nodes():
+    """The VMs this lab booted, from its state. a and b when there is none."""
+    found = tuple(node for node in NODES if (STATE / node).is_dir())
+    return found or ("a", "b")
 
 
 def pid_of(node):
@@ -125,7 +131,9 @@ def problems(node):
         monitors = json.loads(guest(node, "hyprctl", "monitors", "-j"))
         mice = json.loads(guest(node, "hyprctl", "devices", "-j"))["mice"]
         errors = guest(node, "hyprctl", "configerrors").strip()
-        guest(node, "ping", "-c1", "-W2", LAN_IP[PEER[node]])
+        for other in lab_nodes():
+            if other != node:
+                guest(node, "ping", "-c1", "-W2", LAN_IP[other])
     except (LabError, ValueError) as error:
         return [str(error)]
     found = []
@@ -145,9 +153,35 @@ def build(attribute, *extra):
     ).stdout.strip()  # fmt: skip
 
 
-def start_vm(node, resolution, public_key):
+def lan_options(node, three):
+    """QEMU's LAN. a and b share one link. With three, a's QEMU is a hub: it
+    joins one link to each of b and c and its own NIC, so b reaches c through it
+    even when a's guest has its NIC down."""
     home = STATE / node
-    home.mkdir()
+
+    def link(name, local, remote):
+        return (f"dgram,id={name},local.type=unix,local.path={local},"
+                f"remote.type=unix,remote.path={remote}")  # fmt: skip
+
+    if not three:
+        peer = {"a": "b", "b": "a"}[node]
+        return ["-netdev", link("lan", f"{home}/lan", f"{STATE}/{peer}/lan"), "-device",
+                f"virtio-net-pci,netdev=lan,mac={LAN_MAC[node]}"]  # fmt: skip
+    if node != "a":
+        return ["-netdev", link("lan", f"{home}/lan", f"{STATE}/a/lan-{node}"), "-device",
+                f"virtio-net-pci,netdev=lan,mac={LAN_MAC[node]}"]  # fmt: skip
+    options = []
+    for other in ("b", "c"):
+        options += [
+            "-netdev", link(f"link-{other}", f"{home}/lan-{other}", f"{STATE}/{other}/lan"),
+            "-netdev", f"hubport,id=port-{other},hubid=0,netdev=link-{other}",
+        ]  # fmt: skip
+    return [*options, "-netdev", "hubport,id=port-a,hubid=0", "-device",
+            f"virtio-net-pci,netdev=port-a,mac={LAN_MAC[node]}"]  # fmt: skip
+
+
+def start_vm(node, resolution, public_key, three):
+    home = STATE / node
     runner = build(node, "--out-link", str(home / "vm"))
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -163,9 +197,7 @@ def start_vm(node, resolution, public_key):
         "-device", "virtio-mouse-pci",
         "-serial", f"file:{home}/console.log",
         "-qmp", f"unix:{home}/qmp,server=on,wait=off",
-        "-netdev", f"dgram,id=lan,local.type=unix,local.path={home}/lan,"
-        f"remote.type=unix,remote.path={STATE}/{PEER[node]}/lan",
-        "-device", f"virtio-net-pci,netdev=lan,mac={LAN_MAC[node]}",
+        *lan_options(node, three),
         "-smbios", "type=11,value=io.systemd.credential.binary:"
         f"tmpfiles.extra={credential}",
     ]  # fmt: skip
@@ -194,24 +226,27 @@ def cmd_up(args):
         check=True,
     )
     public_key = (STATE / "key.pub").read_text().strip()
-    resolutions = {"a": args.res_a, "b": args.res_b}
-    processes = {n: start_vm(n, resolutions[n], public_key) for n in NODES}
+    nodes = NODES if args.three else ("a", "b")
+    for node in nodes:
+        (STATE / node).mkdir()
+    resolutions = {"a": args.res_a, "b": args.res_b, "c": args.res_c}
+    processes = {n: start_vm(n, resolutions[n], public_key, args.three) for n in nodes}
     deadline = time.monotonic() + args.timeout
     while True:
         for node, process in processes.items():
             if process.poll() is not None:
                 raise LabError(f"{node}: QEMU exited; see {STATE}/{node}/qemu.log")
-        found = {node: problems(node) for node in NODES}
+        found = {node: problems(node) for node in nodes}
         if not any(found.values()):
             break
         if time.monotonic() > deadline:
             raise LabError(f"not ready: {found}; logs are in {STATE}")
         time.sleep(1)
-    print(f"ready: a and b (state in {STATE})")
+    print(f"ready: {', '.join(nodes[:-1])} and {nodes[-1]} (state in {STATE})")
 
 
 def cmd_down(_args):
-    for node in NODES:
+    for node in lab_nodes():
         if pid := pid_of(node):
             os.kill(pid, signal.SIGTERM)
             for _ in range(100):
@@ -226,7 +261,7 @@ def cmd_down(_args):
 
 def cmd_doctor(_args):
     healthy = True
-    for node in NODES:
+    for node in lab_nodes():
         found = problems(node)
         healthy = healthy and not found
         print(f"{node}: {'; '.join(found) or 'ok'}")
@@ -316,7 +351,7 @@ def cmd_scroll(args):
 
 
 def cmd_cursor(args):
-    for node in [args.node] if args.node else NODES:
+    for node in [args.node] if args.node else lab_nodes():
         print(node, *cursor(node))
 
 
@@ -339,11 +374,13 @@ def main():
             command.add_argument("node", choices=NODES)
         return command
 
-    up = add("up", cmd_up, "build and boot both VMs, wait until usable", node=False)
+    up = add("up", cmd_up, "build and boot a and b (c too with --three), wait until usable", node=False)
     up.add_argument("--res-a", default="1280x800")
     up.add_argument("--res-b", default="1280x800")
+    up.add_argument("--res-c", default="1280x800")
+    up.add_argument("--three", action="store_true", help="also boot c, left of a")
     up.add_argument("--timeout", type=int, default=120, help="seconds to wait after boot")
-    add("down", cmd_down, "stop both VMs and delete their state", node=False)
+    add("down", cmd_down, "stop this lab's VMs and delete their state", node=False)
     add("doctor", cmd_doctor, "read-only health check", node=False)
     ssh = add("ssh", cmd_ssh, "run a command in the session, or open a shell")
     ssh.add_argument("command", nargs=argparse.REMAINDER)

@@ -7,7 +7,7 @@ feature file.
 
 - `vm/lab up` has printed `ready`, and `vm/lab doctor` reports `ok` for both.
 - You started this lab. Otherwise use your own `LAB_NAME`.
-- The program under test runs on both VMs, with `a`'s right edge leading to `b`
+- The program under test runs on both VMs (all three, for [several computers](./several-computers.md)), with `a`'s right edge leading to `b`
   and `b`'s left edge leading to `a`.
 
 ## Driving conventions
@@ -39,3 +39,4 @@ Each file has an H1, one paragraph, a status line, then `Sub-features`,
 | [Choose the edge](./choose-edge.md) | left and right verified | right edge only |
 | [Keyboard](./keyboard.md) | verified | no |
 | [Config file](./config-file.md) | verified, except some timeouts | no |
+| [Several computers](./several-computers.md) | not yet verified | no |

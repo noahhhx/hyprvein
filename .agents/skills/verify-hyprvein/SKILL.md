@@ -1,13 +1,14 @@
 ---
 name: verify-hyprvein
-description: Drive hyprvein for real in two local Hyprland VMs on a private LAN, pushing an emulated hardware mouse from one screen to the other and capturing evidence. Use to verify any change to cursor crossing, input capture or emulation, buttons, scrolling, networking or pairing, or when asked to test hyprvein locally.
+description: Drive hyprvein for real in two or three local Hyprland VMs on a private LAN, pushing an emulated hardware mouse from one screen to the other and capturing evidence. Use to verify any change to cursor crossing, input capture or emulation, buttons, scrolling, networking or pairing, or when asked to test hyprvein locally.
 ---
 
 # Verify hyprvein
 
 `vm/lab` runs two NixOS VMs with Hyprland. `a` is the left computer
-(192.168.77.1) and `b` is the right one (192.168.77.2). Each has one 1280x800
-screen and its own mouse. Run all commands from the repo root.
+(192.168.77.1) and `b` is the right one (192.168.77.2). With `--three` there is
+also `c` (192.168.77.3) to the left of `a`, so the desk reads c, a, b. Each has
+one 1280x800 screen and its own mouse. Run all commands from the repo root.
 
 To check the lab itself, drive lan-mouse, an established equivalent. Never report a
 lan-mouse pass as a hyprvein pass.
@@ -15,10 +16,14 @@ lan-mouse pass as a hyprvein pass.
 ## Launch
 
 ```sh
-vm/lab up                      # or: vm/lab up --res-b 1920x1080
+vm/lab up                      # a and b. Or: vm/lab up --res-b 1920x1080
+vm/lab up --three              # a, b and c. Also --res-c
 ```
 
-It is usable when it prints `ready: a and b`; that means doctor passes on both.
+It is usable when it prints `ready: a and b` (or `a, b and c`); that means doctor
+passes on every VM. Every other command works on the VMs this lab booted. With
+`--three`, a's QEMU joins the links to b and c like a hub, so b reaches c even
+while a's `eth1` is down.
 The first run downloads and builds the VMs. Every boot starts from a clean disk,
 so there is no data to seed. Needs `/dev/kvm`, Nix, `python3` and `ssh`.
 
@@ -32,8 +37,8 @@ vm/lab doctor                  # read-only; prints ok or the problem, exits 1 if
 ```
 
 It checks our QEMU processes, SSH, Hyprland and its config, the emulated mouse,
-and that each VM reaches the other. If it fails, read `console.log` and
-`qemu.log` in `$XDG_RUNTIME_DIR/hyprvein-lab/$LAB_NAME/{a,b}/` (`default` when
+and that each VM reaches every other. If it fails, read `console.log` and
+`qemu.log` in `$XDG_RUNTIME_DIR/hyprvein-lab/$LAB_NAME/{a,b,c}/` (`default` when
 `LAB_NAME` is unset) before running `down`, which deletes them.
 
 ## Drive
@@ -44,7 +49,7 @@ and that each VM reaches the other. If it fails, read `console.log` and
 | `vm/lab click a right` | Also `press` and `release`, for drags |
 | `vm/lab scroll a 3` | Positive is down |
 | `vm/lab key a ctrl+meta_l+esc` | Tap a chord, by QEMU qcode. Also `keydown` and `keyup`, for holding |
-| `vm/lab cursor` | Print both cursor positions |
+| `vm/lab cursor` | Print every cursor position |
 | `vm/lab shot b out.png` | Screenshot, cursor included |
 | `vm/lab copy a ./hyprvein bin/hyprvein` | Copy a host file into the VM's home |
 | `vm/lab ssh a hyprctl layers` | Run a command inside the Hyprland session |
@@ -66,15 +71,29 @@ and that each VM reaches the other. If it fails, read `console.log` and
 
 ```sh
 devenv shell -- blood build -o target/hyprvein
-for v in a b; do vm/lab copy $v target/hyprvein bin/hyprvein; done
-.agents/skills/verify-hyprvein/scripts/pair-vms   # once per boot
+for v in a b; do vm/lab copy $v target/hyprvein bin/hyprvein; done   # and c, with --three
+.agents/skills/verify-hyprvein/scripts/pair-vms   # once per boot; pairs a with c too when c is up
 vm/lab start b hv stdbuf -oL bin/hyprvein share left 192.168.77.1
 vm/lab start a hv stdbuf -oL bin/hyprvein share right 192.168.77.2
 ```
 
-Both log `connected` within about a second. Crossings log `crossed out`,
-`crossed in`, `handed back`, `came back` and `came home` (the hotkey). Add `stats` on `a` for round trips.
+Both log `connected to IP` within about a second (`waiting for IP` until then).
+Crossings log `crossed out to IP`, `crossed in from IP`, `handed back to IP` and
+`came back from IP`. The hotkey logs `came home`, and a silent peer `lost IP`. Add `stats` on `a` for round trips.
 For packet loss: `vm/lab ssh a sudo tc qdisc add dev eth1 root netem loss 30%`.
+
+### Three computers
+
+```sh
+vm/lab up --three
+.agents/skills/verify-hyprvein/scripts/pair-vms
+.agents/skills/verify-hyprvein/scripts/three-computers [EVIDENCE_DIR]
+```
+
+Needs `bin/hyprvein` on all three. It writes each `config.toml` (a shares with b on
+the right and c on the left), runs `hyprvein share` on all three, and checks
+crossings, a peer going offline and coming back, and a duplicate `[[peers]]`
+address. See [several computers](./features/several-computers.md).
 
 ### Prove the lab itself
 
