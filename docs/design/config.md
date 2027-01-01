@@ -27,8 +27,6 @@ Both computers rely on some numbers, so changing one on one side would break the
 - The packet layout and the cryptography.
 - The 1 ms wait that hides [Hyprland's fake key repeat](crossing.md#holding-a-key). It matches what Hyprland does, not what you prefer.
 
-- Each edge leads to one computer, and the cursor goes only to a direct neighbour. A mouse that has crossed into one computer can't pass through it to a third. Neither rule changes what the other computers must agree on, but a file that broke the first would leave an edge with two owners. The config refuses it.
-
 The lower limits on `[timeouts]` come from the heartbeat (100 ms) and the hello interval (1 to 1.5 seconds). A shorter timeout would end a healthy connection. At the lowest `offline_ms`, one lost hello can switch the edge off for a moment.
 
 The keyboard layout comes from Hyprland's own config, so hyprvein has no second place to set it.
