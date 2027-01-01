@@ -324,7 +324,7 @@ priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
     let want = n.ready && online(n, now)
     if want != n.armed && !n.captured {
         n.armed = want
-        n.s.arm(want)
+        n.s.arm(if want { n.edge.bit() } else { 0 })
         check(n.s.flush())?
         say(if want { "connected" } else { "waiting for the other computer" })?
     }
@@ -380,13 +380,12 @@ priv fn share(cfg: config.Settings, edge: Edge, ip: std.sys.Ipv4Addr) needs { na
     // Before Hyprland is touched: an unpaired computer fails here.
     let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
     let chan = open_channel(place, ip)?
-    let s = open(edge)?
-    if s.connect(ip, cfg.port, cfg.dscp) < 0 {
+    let s = open(edge.bit())?
+    let .Some(udp) = s.connect(ip, cfg.port, cfg.dscp) else {
         fail Failed { why: "cannot use UDP port ${cfg.port} with $peer (is hyprvein already running?)" }
     }
     // Asked now only to turn on what key capture needs before the first crossing.
     let _ = s.locks()
-    let udp = s.peer()
     let n = Node {
         cfg: cfg.clone(), s, udp, edge, chan, peer
         tx: Sender { home: cfg.home }

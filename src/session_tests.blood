@@ -102,7 +102,7 @@ priv fn Fake.answer(mut f: Fake, id: u32, opcode: u32, data: [u8], fds: u64) nee
         f.event(created, 0, [], f.eis)
     } else if to == "hyprland_input_capture_v1" && opcode == 2 {
         // Crossing as soon as the barrier is armed, at 3000, 700.
-        f.event(id, 2, [9, 3000, 700, 0], -1)
+        f.event(id, 2, [9, 3000, 700, 2], -1)
     }
     f.log.push(Req { to, opcode, words, fds })
 }
@@ -171,6 +171,8 @@ priv const CONN: u64 = 0xff00_0000_0000_0001
 priv const SEAT: u64 = 0xff00_0000_0000_0002
 priv const DEV: u64 = 0xff00_0000_0000_0003
 priv const PTR: u64 = 0xff00_0000_0000_0004
+priv const DEV2: u64 = 0xff00_0000_0000_0005
+priv const PTR2: u64 = 0xff00_0000_0000_0006
 
 /// Wait for the next event, skipping none.
 priv fn next_event(mut s: Session) -> Event needs { Os, std.sys.Clock, std.sys.Stdio } {
@@ -202,7 +204,7 @@ test "a session opens against a compositor, captures through EI, injects, and cl
         let (server, client, size) = (wl[1], ei[0], text.len().to_u32())
         let log = scope {
             let task = fork { serve(server, keymap, size, client) }
-            let s = provide { std.sys.Env.Fixed(move env) } { open(1) } ?? Session.new(1)
+            let s = provide { std.sys.Env.Fixed(move env) } { open(2) } ?? Session.new(2)
             let _ = Wire.close(client)
 
             // EIS: connection, a seat, and a pointer device over two monitors.
@@ -220,12 +222,12 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             eis(mut b, DEV, 7, [1])
             let _ = Wire.send(ei[1], b, 0) ?? 0
             let ready = next_event(mut s)
-            assert ready == Event { kind: READY, code: 960, x: 3200.0, y: 120.0, recv_us: ready.recv_us }
+            assert ready == Event { kind: READY, code: 960, x: 3200.0, y: 120.0, recv_us: ready.recv_us, edge: 1 }
 
             // Arming makes the fake compositor cross at once.
-            s.arm(true)
+            s.arm(2)
             let origin = next_event(mut s)
-            assert origin.kind == ORIGIN && origin.code == 9 && origin.x == 3000.0 && origin.y == 700.0
+            assert origin.kind == ORIGIN && origin.code == 9 && origin.x == 3000.0 && origin.y == 700.0 && origin.edge == 1
 
             let m = std.bytes.Bytes.new()
             eis(mut m, DEV, 9, [2, 9])
@@ -257,6 +259,21 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             let info = std.bytes.Bytes.zeroed(128)
             let _ = std.os.Libc.read(s.sig, mut info) ?? 0
 
+            // A new layout: Hyprland makes the pointer device again and has dropped the barriers and
+            // disabled the session, so both go back on.
+            let layout = std.bytes.Bytes.new()
+            eis_new(mut layout, SEAT, 4, DEV2, 1)
+            eis(mut layout, DEV2, 2, [1])
+            eis(mut layout, DEV2, 4, [0, 0, 1280, 720, 0x3f80_0000])
+            eis_str(mut layout, DEV2, 5, [PTR2.to_u32(), (PTR2 >> 32).to_u32()], "ei_pointer", [1])
+            eis(mut layout, DEV2, 6, [])
+            eis(mut layout, DEV2, 7, [1])
+            let _ = Wire.send(ei[1], layout, 0) ?? 0
+            // The fake compositor crosses as soon as it is enabled, before the barrier is ready.
+            assert next_event(mut s).kind == ORIGIN
+            let replaced = next_event(mut s)
+            assert replaced == Event { kind: READY, code: 720, x: 1280.0, y: 0.0, recv_us: replaced.recv_us, edge: 1 }
+
             s.release(9, 1918.0, 500.0)
             s.move_by(256, -256)
             s.key(42, true)
@@ -285,9 +302,10 @@ test "a session opens against a compositor, captures through EI, injects, and cl
         let capture = reqs(log, "hyprland_input_capture_v1")
         let ops: Vec<u32> = []
         for r in capture { ops.push(r.opcode) }
-        assert ops == [0, 1, 2, 4, 5]
-        assert capture[1].words == [0, 1, 3200, 120, 3200, 1079]
-        assert capture[3].words == [9, 1918, 500]
+        assert ops == [0, 0, 1, 2, 0, 1, 2, 4, 5]
+        assert capture[2].words == [0, 2, 3200, 120, 3200, 1079]
+        assert capture[5].words == [0, 2, 1280, 0, 1280, 719]
+        assert capture[7].words == [9, 1918, 500]
         let pointer = reqs(log, "zwlr_virtual_pointer_v1")
         assert pointer[0].opcode == 0 && pointer[0].words[1] == 256 && pointer[0].words[2] == 0
         assert pointer[2].opcode == 0 && pointer[2].words[1] == 256 && pointer[2].words[2] == 0xffff_ff00
@@ -305,7 +323,8 @@ test "a session opens against a compositor, captures through EI, injects, and cl
         let tail = back.view_of()[0..n.to_u64()]
         let last = n.to_u64() - 16
         assert std.bytes.load_u64_le(tail, last) == CONN && std.bytes.load_u32_le(tail, last + 12) == 1
-        assert std.bytes.load_u64_le(tail, last - 16) == DEV && std.bytes.load_u64_le(tail, last - 32) == PTR
+        assert std.bytes.load_u64_le(tail, last - 16) == DEV2 && std.bytes.load_u64_le(tail, last - 32) == PTR2
+        assert std.bytes.load_u64_le(tail, last - 48) == DEV && std.bytes.load_u64_le(tail, last - 64) == PTR
         let _ = Wire.close(keymap)
         let _ = Wire.close(ei[1])
     }
@@ -322,7 +341,7 @@ test "a full socket keeps the requests, and they go out whole and in order as it
             if n <= 0 { break }
             filled += n.to_u64()
         }
-        let s = Session.new(1)
+        let s = Session.new(2)
         s.wl = pair[0]
         s.pointer = 5
         for i in 0..2000 { s.move_by(i.to_i32(), 0) }
@@ -358,7 +377,7 @@ test "events cut across reads wait for their rest, on both sockets" {
         let ei: [i32; 2] = [0; 2]
         let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut wl)?
         let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut ei)?
-        let s = Session.new(1)
+        let s = Session.new(2)
         s.wl = wl[0]
         s.ei = ei[0]
         s.page = Sys.mmap(0, PAGE_LEN, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
@@ -366,14 +385,14 @@ test "events cut across reads wait for their rest, on both sockets" {
         s.gone.push(false)
         let capture: u32 = 2
         let ev = std.bytes.Bytes.new()
-        hyprvein.wayland.request(mut ev, capture, hyprvein.wayland.CAPTURE_ACTIVATED, [4, 10, 20, 0])
+        hyprvein.wayland.request(mut ev, capture, hyprvein.wayland.CAPTURE_ACTIVATED, [4, 10, 20, 2])
         hyprvein.wayland.request(mut ev, capture, hyprvein.wayland.CAPTURE_DEACTIVATED, [4])
         let _ = Wire.send(wl[1], ev.view_of()[0..10], 0)?
         assert s.wait(20, false) == 0
         let _ = Wire.send(wl[1], ev.view_of()[10..30], 0)?
         assert s.wait(20, false) == HAS_INPUT
         let out = Event {}
-        assert s.next(mut out) && out.kind == ORIGIN && out.code == 4 && out.x == 10.0 && out.y == 20.0
+        assert s.next(mut out) && out.kind == ORIGIN && out.code == 4 && out.x == 10.0 && out.y == 20.0 && out.edge == 1
         let _ = Wire.send(wl[1], ev.view_of()[30..], 0)?
         assert s.wait(20, false) == HAS_INPUT
         assert s.next(mut out) && out.kind == LEAVE && !s.next(mut out)
@@ -401,7 +420,149 @@ test "opening fails, rather than hangs, when the compositor has hung up" {
         let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut wl)?
         let _ = Wire.close(wl[1])
         let env = std.sys.EnvMap.from([("WAYLAND_SOCKET", "${wl[0]}")])?
-        let s = provide { std.sys.Env.Fixed(move env) } { open(1) }
+        let s = provide { std.sys.Env.Fixed(move env) } { open(2) }
         assert s.is_none()
+    }
+}
+
+/// The capture requests queued, as words: "clear", "add ID", "enable", "disable" and "release". The
+/// queue is emptied.
+priv fn queued(mut s: Session) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    let b = s.tx.view_of()
+    while hyprvein.wayland.peek(b, at, b.len()) is .Msg(h) {
+        let op = h.opcode
+        if op == hyprvein.wayland.CAPTURE_CLEAR_BARRIERS {
+            out.push("clear")
+        } else if op == hyprvein.wayland.CAPTURE_ADD_BARRIER {
+            out.push("add ${std.bytes.load_u32_le(b, at + 12)}")
+        } else if op == hyprvein.wayland.CAPTURE_ENABLE {
+            out.push("enable")
+        } else if op == hyprvein.wayland.CAPTURE_DISABLE {
+            out.push("disable")
+        } else {
+            out.push("release")
+        }
+        at += h.size
+    }
+    s.tx.clear()
+    out
+}
+
+/// A session for the left, right and top edges whose barriers are known, as after the pointer device.
+priv fn placed() -> Session {
+    let s = Session.new(0b0111)
+    s.capture = 3
+    for i in 0..3 {
+        let e = s.served[i].edge.to_i32()
+        s.served[i].barrier = .Some(Barrier { x1: e, y1: 0, x2: e, y2: 10, len: 11 })
+    }
+    s
+}
+
+test "the first edge armed enables, the last one let go disables, and the rest only swap barriers" {
+    provide { std.sys.Host, Os } {
+        let s = placed()
+        // Nothing armed yet, so nothing to say.
+        s.arm(0)
+        assert queued(mut s).is_empty()
+        s.arm(0b010)
+        assert queued(mut s) == ["clear", "add 2", "enable"]
+        // Again, and for an edge it doesn't serve: the same set, so nothing is sent.
+        s.arm(0b010)
+        s.arm(0b1_0010)
+        assert queued(mut s).is_empty()
+        // More or other edges must not enable again, or a capture in flight would be held for good.
+        s.arm(0b011)
+        assert queued(mut s) == ["clear", "add 1", "add 2"]
+        s.arm(0b101)
+        assert queued(mut s) == ["clear", "add 1", "add 3"]
+        s.arm(0b100)
+        assert queued(mut s) == ["clear", "add 3"]
+        s.arm(0)
+        assert queued(mut s) == ["clear", "disable"]
+        s.arm(0)
+        assert queued(mut s).is_empty()
+        // Armed again, it starts from none, so it enables.
+        s.arm(0b001)
+        assert queued(mut s) == ["clear", "add 1", "enable"]
+    }
+}
+
+test "a crossing through a barrier that is not ours is released where it happened" {
+    provide { std.sys.Host, Wire, Os } {
+        let wl: [i32; 2] = [0; 2]
+        let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut wl)?
+        let s = Session.new(0b0010)
+        s.wl = wl[0]
+        s.page = Sys.mmap(0, PAGE_LEN, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
+        s.kinds.push(.Capture)
+        s.gone.push(false)
+        s.capture = 2
+        let ev = std.bytes.Bytes.new()
+        hyprvein.wayland.request(mut ev, 2, hyprvein.wayland.CAPTURE_ACTIVATED, [8, 70, 80, 9])
+        hyprvein.wayland.request(mut ev, 2, hyprvein.wayland.CAPTURE_ACTIVATED, [9, 10, 20, 2])
+        let _ = Wire.send(wl[1], ev, 0)?
+        assert s.wait(20, false) == HAS_INPUT
+        // Only the activation through our barrier is for us.
+        let out = Event {}
+        assert s.next(mut out) && out.kind == ORIGIN && out.code == 9 && out.edge == 1 && !s.next(mut out)
+        assert s.flush() == 0
+        let back = std.bytes.Bytes.zeroed(256)
+        let n = Wire.recv(wl[1], mut back, 0x40) ?? 0
+        let b = back.view_of()[0..n.to_u64()]
+        assert n == 20 && std.bytes.load_u32_le(b, 0) == 2 && std.bytes.load_u32_le(b, 4) & 0xffff == hyprvein.wayland.CAPTURE_RELEASE
+        assert std.bytes.load_u32_le(b, 8) == 8 && std.bytes.load_u32_le(b, 12) == 70 && std.bytes.load_u32_le(b, 16) == 80
+        s.page = 0
+        let _ = Wire.close(wl[0])
+        let _ = Wire.close(wl[1])
+    }
+}
+
+priv fn addr(text: str) -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.parse(text) ?? std.sys.Ipv4Addr.UNSPECIFIED }
+
+/// A socket as the peer at `from` would have it: bound to the port, and sending to this computer.
+priv fn peer_socket(from: str, port: u16) -> i32 needs { Os } {
+    let fd = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) ?? -1
+    let _ = std.os.Libc.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, std.os.SockOpt { value: 1 }, 4) ?? 0
+    let be = std.os.htons(port)
+    let _ = std.os.Libc.bind(fd, std.os.sockaddr_in(be, std.os.htonl(addr(from).bits())), 16) ?? 0
+    let _ = std.os.Libc.connect(fd, std.os.sockaddr_in(be, std.os.htonl(addr("127.0.0.1").bits())), 16) ?? 0
+    fd
+}
+
+test "peers share one port and each hears only its own, and nobody else can take the port" {
+    provide { std.sys.Host, Os } {
+        let port: u16 = 47_311
+        let s = Session.new(0)
+        let (.Some(a), .Some(b)) = (s.connect(addr("127.0.0.2"), port, 0), s.connect(addr("127.0.0.3"), port, 0)) else { assert false }
+        let (from_a, from_b) = (peer_socket("127.0.0.2", port), peer_socket("127.0.0.3", port))
+        let _ = std.os.Libc.write(from_b, b"b") ?? 0
+        let _ = std.os.Libc.write(from_a, b"a") ?? 0
+        let buf: [u8; 8] = [0; 8]
+        assert a.recv(mut buf) == 1 && buf[0] == 'a'
+        assert a.recv(mut buf) == 0
+        assert b.recv(mut buf) == 1 && buf[0] == 'b'
+        assert b.recv(mut buf) == 0
+        // The ports of a computer that is not listed are not ours to hear.
+        let from_c = peer_socket("127.0.0.4", port)
+        let _ = std.os.Libc.write(from_c, b"c") ?? 0
+        assert a.recv(mut buf) == 0 && b.recv(mut buf) == 0
+
+        // A second hyprvein, or `hyprvein pair`, finds the port taken.
+        let second = Session.new(0)
+        assert second.connect(addr("127.0.0.5"), port, 0).is_none()
+        let pairing = std.sys.Net.socket(.V4, .Datagram)?
+        let taken = try std.sys.Net.bind(pairing, .V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port })
+        assert taken.is_err()
+        std.sys.Net.close_quiet(move pairing)
+        for fd in [from_a, from_b, from_c] { close_fd(fd) }
+
+        // Once we close, the port is free again.
+        s.close()
+        let again = Session.new(0)
+        assert again.connect(addr("127.0.0.2"), port, 0).is_some()
+        again.close()
     }
 }

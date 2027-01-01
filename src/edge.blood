@@ -1,7 +1,7 @@
 /// Which screen edge leads to the other computer, and where the cursor lands.
 namespace hyprvein
 
-/// A screen edge. `code` is the number `native.open` takes.
+/// A screen edge. `code` is the number the compositor side knows it by, and `bit` the set of it.
 @derive(Copy, Eq)
 pub enum Edge {
     Left
@@ -40,6 +40,9 @@ pub fn Edge.code(e: Edge) -> u32 {
         .Bottom => 3,
     }
 }
+
+/// The edge as a set of one, in the form `native.open` and `Session.arm` take: bit `code` set.
+pub fn Edge.bit(e: Edge) -> u32 { 1 << e.code() }
 
 /// The barrier along an edge: where it starts and how long it is.
 @derive(Copy)

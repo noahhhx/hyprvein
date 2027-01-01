@@ -38,8 +38,8 @@ priv fn check(status: i32) fails { Failed } {
     if status < 0 { fail Failed { why: "lost the connection to Hyprland" } }
 }
 
-priv fn open(edge: Edge) -> native.Session needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
-    let .Some(s) = native.open(edge.code()) else { fail Failed { why: "cannot capture input from Hyprland" } }
+priv fn open(edges: u32) -> native.Session needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
+    let .Some(s) = native.open(edges) else { fail Failed { why: "cannot capture input from Hyprland" } }
     s
 }
 
@@ -65,10 +65,10 @@ priv fn wait_for(mut s: native.Session, kind: u32, mut ev: native.Event, spin: b
 
 priv fn bench(n: u64, spin: bool) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
     if n == 0 { fail Failed { why: "N must be at least 1" } }
-    let s = open(.Right)?
+    let s = open(Edge.Right.bit())?
     let ev = native.Event {}
     wait_for(mut s, native.READY, mut ev, spin)?
-    s.arm(true)
+    s.arm(Edge.Right.bit())
     s.move_by(20000 * 256, 0)
     wait_for(mut s, native.MOTION, mut ev, spin)?
 

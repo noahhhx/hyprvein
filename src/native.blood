@@ -1,5 +1,5 @@
-/// hyprvein's connection to Hyprland and to the peer: Wayland and EI spoken over their own
-/// sockets, libxkbcommon for the layout, and one UDP socket.
+/// hyprvein's connection to Hyprland and to the peers: Wayland and EI spoken over their own
+/// sockets, libxkbcommon for the layout, and one UDP socket for each peer.
 ///
 /// One Wayland connection both captures and injects, so Hyprland sees our requests in order.
 /// Requests queue in one buffer and go out in one `send` per flush.
@@ -14,6 +14,8 @@ pub struct Event {
     /// The compositor's CLOCK_MONOTONIC stamp, in microseconds; 0 if none.
     pub sent_us: u64 = 0
     pub recv_us: u64 = 0
+    /// The edge the barrier is on, for `READY` and `ORIGIN`: 0 left, 1 right, 2 top, 3 bottom.
+    pub edge: u32 = 0
 }
 
 /// Barrier placed. `x`, `y`: its start; `code`: its length.
@@ -22,7 +24,7 @@ pub const READY: u32 = 1
 pub const ENTER: u32 = 2
 /// Capture ended. `code`: activation id.
 pub const LEAVE: u32 = 3
-/// Capture began. `x`, `y`: where the cursor crossed; `code`: activation id.
+/// Capture began through the barrier on `edge`. `x`, `y`: where the cursor crossed; `code`: activation id.
 pub const ORIGIN: u32 = 4
 /// `x`, `y`: the delta.
 pub const MOTION: u32 = 5
@@ -118,6 +120,7 @@ priv const MSG_NOSIGNAL: i32 = 0x4000
 priv const MSG_CMSG_CLOEXEC: i32 = 0x4000_0000
 priv const SOL_SOCKET: i32 = 1
 priv const SCM_RIGHTS: i32 = 1
+priv const SO_REUSEADDR: i32 = 2
 priv const SO_RCVTIMEO: i32 = 20
 priv const SO_SNDTIMEO: i32 = 21
 priv const IPPROTO_IP: i32 = 0
@@ -150,9 +153,19 @@ priv const CTL_LEN: u64 = 256
 priv const DATA: u64 = 4096
 priv const PAGE_LEN: u64 = DATA + RX_READ
 
-/// Our connection to Hyprland, and to the peer once connected.
+/// An edge we capture, and its barrier once the pointer device has told us the monitors. The
+/// barrier's id is the edge's code plus 1, so `activated` says which edge was crossed.
+@derive(Copy)
+priv struct Served {
+    edge: u32
+    barrier: Option<Barrier> = .None
+    /// Crossing the barrier captures.
+    armed: bool = false
+}
+
+/// Our connection to Hyprland, and to the peers once connected.
 pub struct Session {
-    priv edge: u32 = 0
+    priv served: Vec<Served> = []
     priv wl: i32 = -1
     priv tx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(TX_CAP)
     /// Descriptors to go with the queued requests.
@@ -188,9 +201,8 @@ pub struct Session {
     priv xkb: Option<hyprvein.xkb.State> = .None
     priv mods: [u32; 4] = [0; 4]
     priv sig: i32 = -1
-    priv udp: i32 = -1
-    /// Crossing the barrier captures.
-    priv armed: bool = false
+    /// One socket for each peer, in the order they were connected.
+    priv udps: Vec<i32> = []
     priv dead: bool = false
     priv warned: bool = false
     /// When EI last logged, in seconds.
@@ -204,8 +216,16 @@ pub struct Udp { priv fd: i32 = -1 }
 /// No socket: sending does nothing and nothing arrives.
 pub fn Udp.none() -> Udp { Udp {} }
 
-/// A session that talks to nothing until `open` connects it.
-pub fn Session.new(edge: u32) -> Session { Session { edge } }
+/// A session that talks to nothing until `open` connects it. `edges` has bit `e` set for the edge
+/// with code `e`.
+pub fn Session.new(edges: u32) -> Session {
+    let served: Vec<Served> = []
+    for e in 0..4 {
+        let edge = e.to_u32()
+        if edges >> edge & 1 != 0 { served.push(Served { edge }) }
+    }
+    Session { served }
+}
 
 pub fn now_us() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000 }
 
@@ -425,7 +445,14 @@ priv fn Session.wl_event(mut s: Session, at: u64, h: hyprvein.wayland.Header, no
             close_fd(s.eis)
             s.eis = fd
         },
-        .Activated { id, x, y } => s.q.push(Event { kind: ORIGIN, code: id, x: x.to_f64(), y: y.to_f64() }, now),
+        .Activated { id, barrier, x, y } => {
+            if s.serves(barrier) is .Some(edge) {
+                s.q.push(Event { kind: ORIGIN, code: id, x: x.to_f64(), y: y.to_f64(), edge }, now)
+            } else {
+                // Not one of ours, so nobody above will release it, and the mouse would stay held.
+                s.release(id, x.to_f64(), y.to_f64())
+            }
+        },
         .Deactivated { id } => s.q.push(Event { kind: LEAVE, code: id }, now),
         .Bad => { s.dead = true },
         _ => (),
@@ -512,9 +539,9 @@ priv fn display() -> i32 needs { Os, std.sys.Env, std.sys.Stdio } {
     fd
 }
 
-/// Connect to Hyprland and capture input at `edge`: 0 left, 1 right, 2 top, 3 bottom.
-pub fn open(edge: u32) -> Option<Session> needs { Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
-    let s = Session.new(edge)
+/// Connect to Hyprland and capture input at `edges`: bit 0 is left, 1 right, 2 top, 3 bottom.
+pub fn open(edges: u32) -> Option<Session> needs { Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    let s = Session.new(edges)
     if s.start() { return .Some(s) }
     s.close()
     .None
@@ -713,34 +740,79 @@ pub fn barrier(edge: u32, regions: [hyprvein.ei.Region]) -> Option<Barrier> {
     .Some(Barrier { x1: x1.to_i32(), y1: y1.to_i32(), x2: x2.to_i32(), y2: y2.to_i32(), len: (if edge < 2 { h } else { w }).to_u32() })
 }
 
-/// The pointer device lists every monitor, and Hyprland recreates it (dropping all barriers)
-/// when the layout changes. So placing the barrier here is enough to follow layout changes.
-priv fn Session.place_barrier(mut s: Session, d: u64, now: u64) needs { Os, std.sys.Clock, std.sys.Stdio } {
-    let .Some(b) = barrier(s.edge, s.receiver.regions(d)) else { return }
+/// The edge a barrier id stands for, if it is one of ours.
+priv fn Session.serves(s: Session, id: u32) -> Option<u32> {
+    if id == 0 { return .None }
+    for e in s.served {
+        if e.edge == id - 1 { return .Some(e.edge) }
+    }
+    .None
+}
+
+priv fn Session.any_armed(s: Session) -> bool {
+    for e in s.served {
+        if e.armed { return true }
+    }
+    false
+}
+
+/// Put the barriers of the armed edges in place of whatever Hyprland has. This changes nothing
+/// about whether a capture is enabled or active.
+priv fn Session.set_barriers(mut s: Session) needs { Os } {
     s.req(s.capture, hyprvein.wayland.CAPTURE_CLEAR_BARRIERS, [])
-    s.req(s.capture, hyprvein.wayland.CAPTURE_ADD_BARRIER, [0, 1, b.x1.to_u32(), b.y1.to_u32(), b.x2.to_u32(), b.y2.to_u32()])
-    if s.armed { s.req(s.capture, hyprvein.wayland.CAPTURE_ENABLE, []) }
-    // Ready means Hyprland has the barrier.
+    for i in 0..s.served.len() {
+        if s.served[i].armed && s.served[i].barrier is .Some(b) {
+            s.req(s.capture, hyprvein.wayland.CAPTURE_ADD_BARRIER, [0, s.served[i].edge + 1, b.x1.to_u32(), b.y1.to_u32(), b.x2.to_u32(), b.y2.to_u32()])
+        }
+    }
+}
+
+/// The pointer device lists every monitor, and Hyprland recreates it (dropping all barriers and
+/// disabling the session) when the layout changes. So placing the barriers here is enough to
+/// follow layout changes.
+priv fn Session.place_barrier(mut s: Session, d: u64, now: u64) needs { Os, std.sys.Clock, std.sys.Stdio } {
+    let regions = s.receiver.regions(d)
+    let found = false
+    for i in 0..s.served.len() {
+        s.served[i].barrier = barrier(s.served[i].edge, regions)
+        found = found || s.served[i].barrier.is_some()
+    }
+    if !found { return }
+    s.set_barriers()
+    if s.any_armed() { s.req(s.capture, hyprvein.wayland.CAPTURE_ENABLE, []) }
+    // Ready means Hyprland has the barriers.
     if !s.roundtrip() { s.dead = true }
-    s.q.push(Event { kind: READY, code: b.len, x: b.x1.to_f64(), y: b.y1.to_f64() }, now)
+    for e in s.served {
+        if e.barrier is .Some(b) { s.q.push(Event { kind: READY, code: b.len, x: b.x1.to_f64(), y: b.y1.to_f64(), edge: e.edge }, now) }
+    }
 }
 
 /// The IP TOS byte for a DSCP value: the six bits of DSCP above two bits of ECN, which we leave 0.
 priv fn tos(dscp: u8) -> i32 { dscp.to_i32() << 2 }
 
-/// Talk to one peer on `port`, marking each packet with `dscp`, 0 to 63 (46 is Expedited Forwarding,
-/// which Wi-Fi sends from a high-priority queue). Connecting the socket makes the kernel drop packets
-/// from anyone else.
-pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> i32 needs { Os } {
-    s.udp = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return -1 }
-    let _ = std.os.Libc.setsockopt(s.udp, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: tos(dscp) }, 4) ?? 0
+/// Talk to one more peer on `port`, marking each packet with `dscp`, 0 to 63 (46 is Expedited
+/// Forwarding, which Wi-Fi sends from a high-priority queue). Each peer has its own socket, and
+/// connecting it makes the kernel drop packets from anyone else, and keeps a peer that is gone from
+/// filling the send buffer of another.
+///
+/// All the sockets share the port. The first one is bound without `SO_REUSEADDR` and gets it
+/// afterwards, so a second hyprvein, or `hyprvein pair`, still finds the port taken.
+pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> Option<Udp> needs { Os } {
+    let first = s.udps.is_empty()
+    let fd = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return .None }
+    let _ = std.os.Libc.setsockopt(fd, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: tos(dscp) }, 4) ?? 0
+    let reuse = std.os.SockOpt { value: 1 }
+    if !first { let _ = std.os.Libc.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reuse, 4) ?? 0 }
     let port_be = std.os.htons(port)
-    if (try std.os.Libc.bind(s.udp, std.os.sockaddr_in(port_be, 0), 16)).is_err() { return -1 }
-    if (try std.os.Libc.connect(s.udp, std.os.sockaddr_in(port_be, std.os.htonl(ip.bits())), 16)).is_err() { return -1 }
-    0
+    let bound = (try std.os.Libc.bind(fd, std.os.sockaddr_in(port_be, 0), 16)).is_ok()
+    if bound && first { let _ = std.os.Libc.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reuse, 4) ?? 0 }
+    if !bound || (try std.os.Libc.connect(fd, std.os.sockaddr_in(port_be, std.os.htonl(ip.bits())), 16)).is_err() {
+        close_fd(fd)
+        return .None
+    }
+    s.udps.push(fd)
+    .Some(Udp { fd })
 }
-
-pub fn Session.peer(s: Session) -> Udp { Udp { fd: s.udp } }
 
 /// Best effort: a full buffer or an absent peer is the same as a lost packet.
 pub fn Udp.send(u: Udp, data: [u8]) needs { Os } {
@@ -762,8 +834,8 @@ pub fn Udp.recv(u: Udp, mut data: [u8]) -> u32 needs { Os } {
 }
 
 pub fn Session.close(mut s: Session) needs { Os } {
-    close_fd(s.udp)
-    s.udp = -1
+    for fd in s.udps { close_fd(fd) }
+    s.udps.clear()
     close_fd(s.sig)
     s.sig = -1
     if s.xkb is .Some(state) { state.unref() }
@@ -795,7 +867,7 @@ pub fn Session.close(mut s: Session) needs { Os } {
     s.page = 0
 }
 
-/// Wait for captured input (bit 1), a packet (bit 2), a signal to quit (bit 4, until the process
+/// Wait for captured input (bit 1), a packet on any socket (bit 2), a signal to quit (bit 4, until the process
 /// ends) or the timeout (0); -1 when Hyprland is gone. `spin` polls without sleeping: lowest
 /// latency, one busy core.
 pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { Os, std.sys.Clock, std.sys.Stdio } {
@@ -810,9 +882,9 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
         let left: i32 = if now >= deadline { 0 } else { ((deadline - now + 999) / 1000).to_i32() }
         let p = std.os.poll_batch(s.ei, POLLIN)
         p.items[1] = std.os.PollFd { fd: s.wl, events: POLLIN, revents: 0 }
-        p.items[2] = std.os.PollFd { fd: s.udp, events: POLLIN, revents: 0 }
-        p.items[3] = std.os.PollFd { fd: s.sig, events: POLLIN, revents: 0 }
-        let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(4), if spin { 0 } else { left }) catch {
+        p.items[2] = std.os.PollFd { fd: s.sig, events: POLLIN, revents: 0 }
+        for i in 0..s.udps.len() { p.items[3 + i] = std.os.PollFd { fd: s.udps[i], events: POLLIN, revents: 0 } }
+        let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3 + s.udps.len()), if spin { 0 } else { left }) catch {
             std.os.Errno { code } => {
                 if code == std.os.EINTR { continue }
                 return -1
@@ -830,7 +902,9 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
         if p.items[0].revents != 0 { s.ei_service() }
         if s.q.full { s.dead = true }
         if s.dead { return -1 }
-        let ready = (if s.q.is_empty() { 0 } else { HAS_INPUT }) | (if p.items[2].revents != 0 { HAS_PACKET } else { 0 }) | (if p.items[3].revents != 0 { QUIT } else { 0 })
+        let packet = false
+        for i in 0..s.udps.len() { packet = packet || p.items[3 + i].revents != 0 }
+        let ready = (if s.q.is_empty() { 0 } else { HAS_INPUT }) | (if packet { HAS_PACKET } else { 0 }) | (if p.items[2].revents != 0 { QUIT } else { 0 })
         if ready != 0 { return ready }
     }
     -1
@@ -839,10 +913,31 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
 /// Take the next captured event.
 pub fn Session.next(mut s: Session, mut out: Event) -> bool { s.q.pop(mut out) }
 
-/// Choose whether crossing the barrier captures. Not for use during a capture.
-pub fn Session.arm(mut s: Session, on: bool) needs { Os } {
-    s.armed = on
-    s.req(s.capture, if on { hyprvein.wayland.CAPTURE_ENABLE } else { hyprvein.wayland.CAPTURE_DISABLE }, [])
+/// Choose which edges capture when crossed: bit `e` of `edges` is the edge with code `e`. Calling it
+/// with the edges already armed sends nothing. Not for use during a capture.
+///
+/// Hyprland's `enable` sets the session to enabled whatever its state. Sent during a capture, or
+/// while its `activated` is on the way, it makes the later `release` do nothing and the mouse stays
+/// captured. So `enable` goes out only when the first edge is armed and `disable` when the last one
+/// is let go. Any other change only swaps the barriers, which Hyprland takes at any time.
+pub fn Session.arm(mut s: Session, edges: u32) needs { Os } {
+    let was = s.any_armed()
+    let changed = false
+    for i in 0..s.served.len() {
+        let want = edges >> s.served[i].edge & 1 != 0
+        if want != s.served[i].armed {
+            s.served[i].armed = want
+            changed = true
+        }
+    }
+    if !changed { return }
+    s.set_barriers()
+    let now = s.any_armed()
+    if now && !was {
+        s.req(s.capture, hyprvein.wayland.CAPTURE_ENABLE, [])
+    } else if was && !now {
+        s.req(s.capture, hyprvein.wayland.CAPTURE_DISABLE, [])
+    }
 }
 
 /// End any capture and put the cursor at x, y. Hyprland moves it even when nothing is captured.

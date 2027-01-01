@@ -65,7 +65,7 @@ test "sharing makes the state directory private, and refuses one others can chan
 /// A node on a socket nobody reads; only its channel and local state matter.
 priv fn idle() -> Node {
     Node {
-        s: native.Session.new(1), edge: .Right, chan: Channel.new([1; 32], key_b()), peer: "10.0.0.2"
+        s: native.Session.new(2), edge: .Right, chan: Channel.new([1; 32], key_b()), peer: "10.0.0.2"
         out: std.bytes.Bytes.new()
         sealed: std.bytes.Bytes.new()
     }
