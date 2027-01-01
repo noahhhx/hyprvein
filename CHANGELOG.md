@@ -16,6 +16,7 @@
 - The config file refuses two `[[peers]]` with the same address or the same edge, and says which entries clash.
 - `hyprvein pair` with no address needs exactly one `[[peers]]` in the config file. With several, it lists them and asks you to name one.
 - `hyprvein share` says which computer each line is about, for example `connected to 192.168.1.20`.
+- When `hyprvein bench` times out, it names what it was waiting for instead of printing a number.
 
 ## [0.0.2] - 2027-01-01
 
