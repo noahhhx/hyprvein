@@ -1,11 +1,9 @@
 ---
 hide:
-  - navigation
   - toc
-  - footer
 ---
 
-# hyprvein
+# ![](assets/logo.svg){ .mark } hyprvein
 
 Share one mouse and keyboard between Hyprland computers. Push the cursor off the edge of one screen and it appears on the next.
 
