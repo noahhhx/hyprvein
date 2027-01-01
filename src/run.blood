@@ -496,13 +496,12 @@ priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.s
     let buf: [u8; 1097] = [0; 1097]
     for l in n.links { say("waiting for ${l.peer}")? }
     while true {
-        let got = n.s.wait(patience(n), n.cfg.spin)
-        check(got)?
-        if got & native.QUIT != 0 {
+        let got = heard(n.s.wait(patience(n), n.cfg.spin))?
+        if got.quit {
             quit(mut n)?
             return
         }
-        if got & native.HAS_PACKET != 0 {
+        if got.packet {
             for i in 0..n.links.len() {
                 let udp = n.links[i].udp
                 drain(mut n, i, mut buf, mut plain, mut reply) { b => udp.recv(mut b) }?
