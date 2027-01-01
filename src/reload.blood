@@ -72,12 +72,17 @@ priv fn apply(mut n: Node, new: config.Settings, place: str) needs { native.Os, 
     let opened: Vec<native.Udp> = []
     for i in 0..links.len() {
         if kept[i] && !moved { continue }
-        let .Some(udp) = n.s.connect(new.peers[i].address, new.port, new.dscp) else {
-            for u in opened { n.s.disconnect(u) }
-            fail port_taken(new.port, links[i].peer)
+        match n.s.connect(new.peers[i].address, new.port, new.dscp) {
+            .Socket(udp) => {
+                links[i].udp = udp
+                opened.push(udp)
+            },
+            .NoRoute => links[i].udp = native.Udp.none(),
+            .Refused => {
+                for u in opened { n.s.disconnect(u) }
+                fail port_taken(new.port, links[i].peer)
+            },
         }
-        links[i].udp = udp
-        opened.push(udp)
     }
     // Nothing fails from here on, but the news.
     let old = std.mem.replace(mut n.links, move links)
