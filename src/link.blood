@@ -62,7 +62,7 @@ pub fn Sender.start(mut s: Sender, epoch: u64, along: u32) {
 pub fn Sender.release_held(mut s: Sender) {
     if s.held is .Some(r) {
         s.held = .None
-        let _ = record(mut s, native.KEY, r.code, false)
+        let _ = record(mut s, wire.KEY, r.code, false)
     }
 }
 
@@ -87,7 +87,7 @@ pub fn Sender.event(mut s: Sender, kind: u32, code: u32, a: i32, b: i32) {
 
 priv fn home_chord(s: Sender) -> bool {
     for (left, right) in s.home.modifiers() {
-        if !s.down.contains(Press { kind: native.KEY, code: left }) && !s.down.contains(Press { kind: native.KEY, code: right }) {
+        if !s.down.contains(Press { kind: wire.KEY, code: left }) && !s.down.contains(Press { kind: wire.KEY, code: right }) {
             return false
         }
     }
@@ -98,7 +98,7 @@ priv fn home_chord(s: Sender) -> bool {
 priv fn record(mut s: Sender, kind: u32, code: u32, pressed: bool) -> bool {
     let p = Press { kind, code }
     if pressed {
-        if kind == native.KEY && code == s.home.key && home_chord(s) { return true }
+        if kind == wire.KEY && code == s.home.key && home_chord(s) { return true }
         s.down.push(p)
     } else if s.down.contains(p) {
         s.down.retain { q => q != p }
@@ -112,17 +112,17 @@ priv fn record(mut s: Sender, kind: u32, code: u32, pressed: bool) -> bool {
 
 /// A button or key event, stamped `at` by the compositor. True when it is the home chord, which isn't sent.
 pub fn Sender.press(mut s: Sender, kind: u32, code: u32, pressed: bool, at: u64) -> bool {
-    if kind == native.KEY && pressed && s.held is .Some(r) && r.code == code && at >= r.at && at - r.at < REPEAT_US && (s.last != code || at >= s.last_at + REPEAT_DELAY_US) {
+    if kind == wire.KEY && pressed && s.held is .Some(r) && r.code == code && at >= r.at && at - r.at < REPEAT_US && (s.last != code || at >= s.last_at + REPEAT_DELAY_US) {
         // The key never went up: forwarding this would fire its binds again.
         s.held = .None
         return false
     }
     s.release_held()
-    if kind == native.KEY && !pressed {
+    if kind == wire.KEY && !pressed {
         s.held = .Some(Release { code, at })
         return false
     }
-    if kind == native.KEY {
+    if kind == wire.KEY {
         s.last = code
         s.last_at = at
     }
@@ -181,7 +181,7 @@ priv fn move_to(mut r: Receiver, x: i64, y: i64, mut ops: Vec<wire.Input>) {
     if x == r.x && y == r.y { return }
     let a = x.wrapping_sub(r.x).to_i32()
     let b = y.wrapping_sub(r.y).to_i32()
-    ops.push(wire.Input { kind: native.MOTION, code: 0, x, y, a, b })
+    ops.push(wire.Input { kind: wire.MOTION, code: 0, x, y, a, b })
     r.x = x
     r.y = y
 }
@@ -193,7 +193,7 @@ pub fn Receiver.apply(mut r: Receiver, head: wire.Head, data: [u8], mut ops: Vec
         let e = wire.event(data, i)
         r.applied += 1
         move_to(mut r, e.x, e.y, mut ops)
-        if e.kind == native.BUTTON || e.kind == native.KEY {
+        if e.kind == wire.BUTTON || e.kind == wire.KEY {
             let p = Press { kind: e.kind, code: e.code }
             let was_held = r.held.contains(p)
             // A release whose press happened on the other computer means nothing here.

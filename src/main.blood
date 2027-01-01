@@ -51,26 +51,47 @@ priv fn report(name: str, mut us: Vec<u64>) needs { std.sys.Stdio } fails { Fail
     say("$name p50=${us[n / 2]} p99=${us[n * 99 / 100]} max=${us[n - 1]} us (n=$n)")?
 }
 
-priv fn wait_for(mut s: native.Session, kind: u32, mut ev: native.Event, spin: bool) needs { native.Os, std.sys.Clock, std.sys.Stdio } fails { Failed } {
-    while true {
-        while s.next(mut ev) {
-            if ev.kind == kind { return }
+/// What `bench` waits for.
+@derive(Copy, Eq)
+priv enum Awaited {
+    Ready
+    Motion
+}
+
+priv fn Awaited.name(a: Awaited) -> str {
+    match a {
+        .Ready => "ready",
+        .Motion => "motion",
+    }
+}
+
+priv fn Awaited.is(a: Awaited, ev: native.Event) -> bool {
+    match (a, ev.what) {
+        (.Ready, .Ready { .. }) => true,
+        (.Motion, .Motion { .. }) => true,
+        _ => false,
+    }
+}
+
+priv fn wait_for(mut s: native.Session, awaited: Awaited, spin: bool) -> native.Event needs { native.Os, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    loop {
+        while s.next() is .Some(ev) {
+            if awaited.is(ev) { return ev }
         }
         let got = s.wait(2000, spin)
         check(got)?
         if got & native.QUIT != 0 { fail Failed { why: "interrupted" } }
-        if got == 0 { fail Failed { why: "timed out waiting for event $kind" } }
+        if got == 0 { fail Failed { why: "timed out waiting for event ${awaited.name()}" } }
     }
 }
 
 priv fn bench(n: u64, spin: bool) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
     if n == 0 { fail Failed { why: "N must be at least 1" } }
     let s = open(Edge.Right.bit())?
-    let ev = native.Event {}
-    wait_for(mut s, native.READY, mut ev, spin)?
+    let _ = wait_for(mut s, .Ready, spin)?
     s.arm(Edge.Right.bit())
     s.move_by(20000 * 256, 0)
-    wait_for(mut s, native.MOTION, mut ev, spin)?
+    let _ = wait_for(mut s, .Motion, spin)?
 
     let total: Vec<u64> = Vec.with_capacity(n)
     let deliver: Vec<u64> = Vec.with_capacity(n)
@@ -81,7 +102,7 @@ priv fn bench(n: u64, spin: bool) needs { native.Os, std.sys.Clock, std.sys.Env,
         s.move_by(step, 0)
         check(s.flush())?
         let sent = native.now_us()
-        wait_for(mut s, native.MOTION, mut ev, spin)?
+        let ev = wait_for(mut s, .Motion, spin)?
         total.push(ev.recv_us - start)
         deliver.push(ev.recv_us - ev.sent_us)
         send.push(sent - start)

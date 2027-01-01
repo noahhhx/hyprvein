@@ -2,7 +2,7 @@
 namespace hyprvein
 
 /// A screen edge. `code` is the number the compositor side knows it by, and `bit` the set of it.
-@derive(Copy, Eq)
+@derive(Copy, Eq, Show)
 pub enum Edge {
     Left
     Right

@@ -167,13 +167,13 @@ priv const PTR: u64 = 0xff00_0000_0000_0004
 priv const DEV2: u64 = 0xff00_0000_0000_0005
 priv const PTR2: u64 = 0xff00_0000_0000_0006
 
-priv fn next_event(mut s: Session) -> Event needs { Os, std.sys.Clock, std.sys.Stdio } {
-    let ev = Event {}
+/// The next event, or none if Hyprland is gone or nothing comes in 50 waits.
+priv fn next_event(mut s: Session) -> Option<Event> needs { Os, std.sys.Clock, std.sys.Stdio } {
     for _ in 0..50 {
-        if s.next(mut ev) { return ev }
-        if s.wait(100, false) < 0 { return Event { kind: 99 } }
+        if s.next() is .Some(ev) { return .Some(ev) }
+        if s.wait(100, false) < 0 { return .None }
     }
-    Event { kind: 98 }
+    .None
 }
 
 test "a session opens against a compositor, captures through EI, injects, and closes in order" {
@@ -212,34 +212,33 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             eis(mut b, DEV, 6, [])
             eis(mut b, DEV, 7, [1])
             let _ = Wire.send(ei[1], b, 0) ?? 0
-            let ready = next_event(mut s)
-            assert ready == Event { kind: READY, code: 960, x: 3200.0, y: 120.0, recv_us: ready.recv_us, edge: 1 }
+            let ready = next_event(mut s) ?? Event { what: .KeysLost }
+            assert ready == Event { what: .Ready { edge: .Right, x: 3200.0, y: 120.0, len: 960 }, recv_us: ready.recv_us }
 
             s.arm(2)
-            let origin = next_event(mut s)
-            assert origin.kind == ORIGIN && origin.code == 9 && origin.x == 3000.0 && origin.y == 700.0 && origin.edge == 1
+            let origin = next_event(mut s) ?? Event { what: .KeysLost }
+            assert origin.what == .Origin { edge: .Right, id: 9, x: 3000.0, y: 700.0 }
 
             let m = std.bytes.Bytes.new()
             eis(mut m, DEV, 9, [2, 9])
             eis(mut m, PTR, 1, [0x4040_0000, 0xbf80_0000])
             eis(mut m, DEV, 11, [3, 4242, 0])
             let _ = Wire.send(ei[1], m, 0) ?? 0
-            assert next_event(mut s).kind == ENTER
-            let moved = next_event(mut s)
-            assert moved.kind == MOTION && moved.x == 3.0 && moved.y == -1.0 && moved.sent_us == 4242
+            assert (next_event(mut s) ?? Event { what: .KeysLost }).what is .Enter { .. }
+            let moved = next_event(mut s) ?? Event { what: .KeysLost }
+            assert moved.what == .Motion { dx: 3.0, dy: -1.0 } && moved.sent_us == 4242
 
             let again = std.bytes.Bytes.new()
             eis(mut again, PTR, 1, [0x3f80_0000, 0])
             eis(mut again, DEV, 11, [4, 4343, 0])
             let _ = Wire.send(ei[1], again, 0) ?? 0
             let (allocs, copies) = (std.perf.heap_allocs(), std.perf.buffer_copies())
-            let ev = Event {}
             let woke = s.wait(1000, false)
-            let took = s.next(mut ev)
+            let took = s.next()
             s.move_by(256, 0)
             let flushed = s.flush()
             assert std.perf.heap_allocs() - allocs == 0 && std.perf.buffer_copies() - copies == 0
-            assert woke == HAS_INPUT && took && ev.sent_us == 4343 && flushed == 0
+            assert woke == HAS_INPUT && took is .Some(ev) && ev.sent_us == 4343 && flushed == 0
 
             // SIGTERM is blocked, so it waits in the signalfd, and every wait after says so.
             let _ = Wire.raise(15)
@@ -259,9 +258,9 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             eis(mut layout, DEV2, 7, [1])
             let _ = Wire.send(ei[1], layout, 0) ?? 0
             // The fake compositor crosses as soon as it is enabled, before the barrier is ready.
-            assert next_event(mut s).kind == ORIGIN
-            let replaced = next_event(mut s)
-            assert replaced == Event { kind: READY, code: 720, x: 1280.0, y: 0.0, recv_us: replaced.recv_us, edge: 1 }
+            assert (next_event(mut s) ?? Event { what: .KeysLost }).what is .Origin { .. }
+            let replaced = next_event(mut s) ?? Event { what: .KeysLost }
+            assert replaced == Event { what: .Ready { edge: .Right, x: 1280.0, y: 0.0, len: 720 }, recv_us: replaced.recv_us }
 
             s.release(9, 1918.0, 500.0)
             s.move_by(256, -256)
@@ -378,11 +377,10 @@ test "events cut across reads wait for their rest, on both sockets" {
         assert s.wait(20, false) == 0
         let _ = Wire.send(wl[1], ev.view_of()[10..30], 0)?
         assert s.wait(20, false) == HAS_INPUT
-        let out = Event {}
-        assert s.next(mut out) && out.kind == ORIGIN && out.code == 4 && out.x == 10.0 && out.y == 20.0 && out.edge == 1
+        assert s.next() is .Some(out) && out.what == .Origin { edge: .Right, id: 4, x: 10.0, y: 20.0 }
         let _ = Wire.send(wl[1], ev.view_of()[30..], 0)?
         assert s.wait(20, false) == HAS_INPUT
-        assert s.next(mut out) && out.kind == LEAVE && !s.next(mut out)
+        assert s.next() is .Some(left) && left.what == .Leave { id: 4 } && s.next().is_none()
 
         let hello = std.bytes.Bytes.new()
         eis(mut hello, 0, 0, [1])
@@ -440,7 +438,7 @@ priv fn placed() -> Session {
     let s = Session.new(0b0111)
     s.capture = 3
     for i in 0..3 {
-        let e = s.served[i].edge.to_i32()
+        let e = s.served[i].edge.code().to_i32()
         s.served[i].barrier = .Some(Barrier { x1: e, y1: 0, x2: e, y2: 10, len: 11 })
     }
     s
@@ -488,8 +486,7 @@ test "a crossing through a barrier that is not ours is released where it happene
         hyprvein.wayland.request(mut ev, 2, hyprvein.wayland.CAPTURE_ACTIVATED, [9, 10, 20, 2])
         let _ = Wire.send(wl[1], ev, 0)?
         assert s.wait(20, false) == HAS_INPUT
-        let out = Event {}
-        assert s.next(mut out) && out.kind == ORIGIN && out.code == 9 && out.edge == 1 && !s.next(mut out)
+        assert s.next() is .Some(out) && out.what is .Origin { edge: .Right, id: 9, .. } && s.next().is_none()
         assert s.flush() == 0
         let back = std.bytes.Bytes.zeroed(256)
         let n = Wire.recv(wl[1], mut back, 0x40) ?? 0

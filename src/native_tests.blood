@@ -5,18 +5,18 @@ priv fn r(x: u32, y: u32, w: u32, h: u32) -> hyprvein.ei.Region { hyprvein.ei.Re
 test "the barrier goes on the outer side of the outermost monitor for each edge" {
     // A laptop at 0,0; a tall monitor right of it, lower down; a third above the laptop.
     let monitors = [r(0, 0, 1920, 1200), r(1920, 300, 1080, 1920), r(0, 0xffff_fc00, 2560, 1024)]
-    assert barrier(0, monitors) == .Some(Barrier { x1: 0, y1: 0, x2: 0, y2: 1199, len: 1200 })
-    assert barrier(1, monitors) == .Some(Barrier { x1: 3000, y1: 300, x2: 3000, y2: 2219, len: 1920 })
-    assert barrier(2, monitors) == .Some(Barrier { x1: 0, y1: -1024, x2: 2559, y2: -1024, len: 2560 })
-    assert barrier(3, monitors) == .Some(Barrier { x1: 1920, y1: 2220, x2: 2999, y2: 2220, len: 1080 })
+    assert barrier(.Left, monitors) == .Some(Barrier { x1: 0, y1: 0, x2: 0, y2: 1199, len: 1200 })
+    assert barrier(.Right, monitors) == .Some(Barrier { x1: 3000, y1: 300, x2: 3000, y2: 2219, len: 1920 })
+    assert barrier(.Top, monitors) == .Some(Barrier { x1: 0, y1: -1024, x2: 2559, y2: -1024, len: 2560 })
+    assert barrier(.Bottom, monitors) == .Some(Barrier { x1: 1920, y1: 2220, x2: 2999, y2: 2220, len: 1080 })
 }
 
 test "of monitors equally far out the first one wins, and no monitors means no barrier" {
     let twins = [r(0, 0, 1920, 1080), r(0, 1080, 1920, 1080)]
-    assert barrier(0, twins) == .Some(Barrier { x1: 0, y1: 0, x2: 0, y2: 1079, len: 1080 })
-    assert barrier(1, twins) == .Some(Barrier { x1: 1920, y1: 0, x2: 1920, y2: 1079, len: 1080 })
+    assert barrier(.Left, twins) == .Some(Barrier { x1: 0, y1: 0, x2: 0, y2: 1079, len: 1080 })
+    assert barrier(.Right, twins) == .Some(Barrier { x1: 1920, y1: 0, x2: 1920, y2: 1079, len: 1080 })
     let none: Vec<hyprvein.ei.Region> = []
-    assert barrier(1, none).is_none()
+    assert barrier(.Right, none).is_none()
 }
 
 priv fn locks_of(reply: str) -> (u32, bool) { parse_locks(std.bytes.of_str(reply)) }

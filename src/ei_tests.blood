@@ -76,8 +76,7 @@ priv fn Rig.feed(mut g: Rig, s: std.bytes.Bytes, now: u64) -> Step {
 
 priv fn Rig.events(mut g: Rig) -> Vec<hyprvein.native.Event> {
     let out: Vec<hyprvein.native.Event> = []
-    let ev = hyprvein.native.Event {}
-    while g.q.pop(mut ev) { out.push(ev) }
+    while g.q.pop() is .Some(ev) { out.push(ev) }
     out
 }
 
@@ -177,7 +176,7 @@ test "a pointer device asks for the barrier, and its frames hand over input stam
     m(mut s, PTR, 1, [.F(1.5), .F(-2.0)])
     assert g.feed(s, 3) == Step.More
     let entered = g.events()
-    assert entered.len() == 1 && entered[0].kind == hyprvein.native.ENTER && entered[0].code == 7
+    assert entered.len() == 1 && entered[0].what == .Enter { id: 7 }
     let f = std.bytes.Bytes.new()
     m(mut f, PTR_DEV, 11, [.U(8), .L(12_345)])
     m(mut f, PTR_DEV, 11, [.U(9), .L(12_400)])
@@ -185,12 +184,12 @@ test "a pointer device asks for the barrier, and its frames hand over input stam
     assert g.feed(f, 20_000) == Step.More
     let moved = g.events()
     // The empty second frame gives nothing, and the button waits for a frame of its own.
-    assert moved == [hyprvein.native.Event { kind: hyprvein.native.MOTION, x: 1.5, y: -2.0, sent_us: 12_345, recv_us: 20_000 }]
+    assert moved == [hyprvein.native.Event { what: .Motion { dx: 1.5, dy: -2.0 }, sent_us: 12_345, recv_us: 20_000 }]
     // Unframed input is handed over with the time it was flushed when the device stops.
     let stop = std.bytes.Bytes.new()
     m(mut stop, PTR_DEV, 10, [.U(10)])
     assert g.feed(stop, 30_000) == Step.More
-    assert g.events() == [hyprvein.native.Event { kind: hyprvein.native.BUTTON, code: 272, x: 1.0, sent_us: 30_000, recv_us: 30_000 }]
+    assert g.events() == [hyprvein.native.Event { what: .Button { code: 272, down: true }, sent_us: 30_000, recv_us: 30_000 }]
 }
 
 test "a wheel step is told from a touchpad by its discrete event, and a stop drops the delta" {
@@ -208,16 +207,16 @@ test "a wheel step is told from a touchpad by its discrete event, and a stop dro
     assert g.feed(s, 500) == Step.More
     let ev = g.events()
     assert ev.len() == 3
-    assert ev[0] == hyprvein.native.Event { kind: hyprvein.native.SCROLL, code: 1, y: 15.0, sent_us: 100, recv_us: 500 }
-    assert ev[1] == hyprvein.native.Event { kind: hyprvein.native.SCROLL, code: 0, x: -2.0, y: 3.0, sent_us: 200, recv_us: 500 }
-    assert ev[2] == hyprvein.native.Event { kind: hyprvein.native.SCROLL_STOP, y: 1.0, sent_us: 300, recv_us: 500 }
+    assert ev[0] == hyprvein.native.Event { what: .Scroll { dx: 0.0, dy: 15.0, wheel: true }, sent_us: 100, recv_us: 500 }
+    assert ev[1] == hyprvein.native.Event { what: .Scroll { dx: -2.0, dy: 3.0, wheel: false }, sent_us: 200, recv_us: 500 }
+    assert ev[2] == hyprvein.native.Event { what: .ScrollStop { x: false, y: true }, sent_us: 300, recv_us: 500 }
 }
 
 test "a keyboard replaced mid-capture loses the keys, and one added between captures doesn't" {
     let g = crossing(2)
     assert g.feed(keyboard(), 10) == Step.More
     let ev = g.events()
-    assert ev.len() == 1 && ev[0].kind == hyprvein.native.KEYS_LOST
+    assert ev.len() == 1 && ev[0].what == .KeysLost
     let s = std.bytes.Bytes.new()
     m(mut s, PTR_DEV, 10, [.U(20)])
     m(mut s, KBD_DEV, 0, [.U(21)])
@@ -238,7 +237,7 @@ test "a message split across reads waits for the rest" {
     assert g.r.dispatch(b, mut at, b.len(), 2, mut g.q, mut g.tx) == Step.More
     assert at == b.len()
     let ev = g.events()
-    assert ev.len() == 1 && ev[0].code == 273 && ev[0].sent_us == 77
+    assert ev.len() == 1 && ev[0].what is .Button { code, .. } && code == 273 && ev[0].sent_us == 77
 }
 
 test "malformed messages end the connection, and messages to unknown objects are skipped" {
@@ -302,12 +301,15 @@ test "handing over motion allocates and copies no buffers" {
         m(mut s, PTR_DEV, 11, [.U(i.to_u32()), .L(1000 + i)])
     }
     let b = s.view_of()
-    let ev = hyprvein.native.Event {}
     let (allocs, copies) = (std.perf.heap_allocs(), std.perf.buffer_copies())
     let at: u64 = 0
     let step = g.r.dispatch(b, mut at, b.len(), 5, mut g.q, mut g.tx)
     let got: u64 = 0
-    while g.q.pop(mut ev) { got += 1 }
+    let last: u64 = 0
+    while g.q.pop() is .Some(ev) {
+        got += 1
+        last = ev.sent_us
+    }
     assert std.perf.heap_allocs() - allocs == 0 && std.perf.buffer_copies() - copies == 0
-    assert step == Step.More && got == 100 && ev.sent_us == 1099
+    assert step == Step.More && got == 100 && last == 1099
 }

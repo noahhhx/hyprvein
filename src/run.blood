@@ -47,7 +47,7 @@ pub struct Node {
     /// Hyprland is giving us input, under this activation id.
     captured: bool = false
     id: u32 = 0
-    /// Motion that arrived before the `ORIGIN` of activation `early_id`.
+    /// Motion that arrived before the `Origin` of activation `early_id`.
     early_id: u32 = 0
     early_x: f64 = 0.0
     early_y: f64 = 0.0
@@ -82,9 +82,9 @@ priv fn here(n: Node) -> Option<u64> {
 
 priv fn span_of(n: Node, i: u64) -> Option<Span> { n.spans[n.links[i].edge.code().to_u64()] }
 
-priv fn link_at(n: Node, edge: u32) -> Option<u64> {
+priv fn link_at(n: Node, edge: Edge) -> Option<u64> {
     for i in 0..n.links.len() {
-        if n.links[i].edge.code() == edge { return .Some(i) }
+        if n.links[i].edge == edge { return .Some(i) }
     }
     .None
 }
@@ -109,22 +109,22 @@ priv fn restock(mut n: Node, i: u64) needs { std.sys.Random } fails { Failed } {
 }
 
 priv fn put(mut n: Node, kind: u32, code: u32, down: bool) needs { native.Os, std.sys.Clock } {
-    if kind == native.KEY { n.s.key(code, down) } else { n.s.button(code, down) }
+    if kind == wire.KEY { n.s.key(code, down) } else { n.s.button(code, down) }
 }
 
 priv fn inject(mut n: Node) needs { native.Os, std.sys.Clock } fails { Failed } {
     if n.ops.len() == 0 { return }
     for i in 0..n.ops.len() {
         let op = n.ops[i]
-        if op.kind == native.MOTION {
+        if op.kind == wire.MOTION {
             n.s.move_by(op.a, op.b)
-        } else if op.kind == native.BUTTON || op.kind == native.KEY {
+        } else if op.kind == wire.BUTTON || op.kind == wire.KEY {
             put(mut n, op.kind, op.code, op.a != 0)
-        } else if op.kind == native.LOCKS {
+        } else if op.kind == wire.LOCKS {
             n.s.set_locks(op.a.to_u32())
-        } else if op.kind == native.SCROLL {
+        } else if op.kind == wire.SCROLL {
             n.s.scroll(op.a, op.b, op.code != 0)
-        } else if op.kind == native.SCROLL_STOP {
+        } else if op.kind == wire.SCROLL_STOP {
             n.s.scroll_stop(op.a != 0, op.b != 0)
         }
     }
@@ -138,7 +138,7 @@ priv fn settle(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.s
     n.captured = false
     n.tx.release_held()
     n.tx.active = false
-    let typed = n.tx.owed.filter { p => p.kind == native.KEY }.len() > 0
+    let typed = n.tx.owed.filter { p => p.kind == wire.KEY }.len() > 0
     for i in 0..n.tx.owed.len() {
         let p = n.tx.owed[i]
         put(mut n, p.kind, p.code, false)
@@ -176,77 +176,94 @@ priv fn give_back(mut n: Node, i: u64) needs { native.Os, std.sys.Clock } fails 
     send_head(mut n, i, wire.Head { kind: wire.RETURN, epoch, along })
 }
 
+/// A button or key from Hyprland, while crossing out.
+priv fn pressed(mut n: Node, kind: u32, code: u32, down: bool, at: u64) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
+    if !n.tx.active { return }
+    if n.tx.press(kind, code, down, at) {
+        let along = n.tx.along
+        come_home(mut n, along)?
+        note(n, "came home")?
+        return
+    }
+    n.dirty = true
+}
+
 priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
-    if ev.kind == native.MOTION {
-        if n.tx.active {
-            n.tx.motion(ev.x, ev.y)
-            n.dirty = true
-        } else {
-            n.early_x += ev.x
-            n.early_y += ev.y
-        }
-    } else if ev.kind == native.READY {
-        n.spans[ev.edge.to_u64()] = .Some(Span { x: ev.x, y: ev.y, len: ev.code.to_f64() })
-    } else if ev.kind == native.ENTER {
-        n.early_id = ev.code
-        n.early_x = 0.0
-        n.early_y = 0.0
-    } else if ev.kind == native.ORIGIN {
-        let .Some(i) = link_at(n, ev.edge) else {
-            // Not an edge we share, so nobody above will let it go.
-            n.s.release(ev.code, ev.x, ev.y)
-            return
-        }
-        n.captured = true
-        n.id = ev.code
-        let along = n.links[i].edge.along(span_of(n, i) ?? Span {}, ev.x, ev.y)
-        let driver = here(n)
-        if driver == .Some(i) {
-            // The peer's mouse pushed back through our edge: hand it back.
-            n.links[i].returned = along
-            land(mut n, i, along)?
-            give_back(mut n, i)?
-            note(n, "handed back to ${n.links[i].peer}")?
-        } else if driver.is_some() {
-            // A computer's mouse is here, and only its edge is armed, so this crossing was already
-            // on its way: put the cursor back inside the edge and let the other one go on.
-            land(mut n, i, along)?
-        } else {
-            n.tx.start(native.epoch(), along)
-            n.to = i
-            n.locks = n.s.locks()
-            n.tx.event(native.LOCKS, 0, n.locks.to_i32(), 0)
-            if n.early_id == ev.code { n.tx.motion(n.early_x, n.early_y) }
-            n.since = native.now_us()
-            n.dirty = true
-            note(n, "crossed out to ${n.links[i].peer}")?
-        }
-    } else if ev.kind == native.LEAVE {
-        if ev.code == n.id && n.captured {
-            if n.tx.active { send_bye(mut n) }
-            settle(mut n)?
-        }
-    } else if ev.kind == native.KEYS_LOST {
-        // The way home by keyboard is gone too, so take it now.
-        if n.tx.active {
-            let along = n.tx.along
-            come_home(mut n, along)?
-            say("came home: the keyboard changed")?
-        }
-    } else if n.tx.active {
-        if ev.kind == native.SCROLL {
-            n.tx.event(ev.kind, ev.code, (ev.x * 256.0).to_i32(), (ev.y * 256.0).to_i32())
-        } else if ev.kind == native.BUTTON || ev.kind == native.KEY {
-            if n.tx.press(ev.kind, ev.code, ev.x != 0.0, ev.sent_us) {
-                let along = n.tx.along
-                come_home(mut n, along)?
-                note(n, "came home")?
+    match ev.what {
+        .Motion { dx, dy } => {
+            if n.tx.active {
+                n.tx.motion(dx, dy)
+                n.dirty = true
+            } else {
+                n.early_x += dx
+                n.early_y += dy
+            }
+        },
+        .Ready { edge, x, y, len } => { n.spans[edge.code().to_u64()] = .Some(Span { x, y, len: len.to_f64() }) },
+        .Enter { id } => {
+            n.early_id = id
+            n.early_x = 0.0
+            n.early_y = 0.0
+        },
+        .Origin { edge, id, x, y } => {
+            let .Some(i) = link_at(n, edge) else {
+                // Not an edge we share, so nobody above will let it go.
+                n.s.release(id, x, y)
                 return
             }
-        } else {
-            n.tx.event(ev.kind, ev.code, ev.x.to_i32(), ev.y.to_i32())
-        }
-        n.dirty = true
+            n.captured = true
+            n.id = id
+            let along = n.links[i].edge.along(span_of(n, i) ?? Span {}, x, y)
+            let driver = here(n)
+            if driver == .Some(i) {
+                // The peer's mouse pushed back through our edge: hand it back.
+                n.links[i].returned = along
+                land(mut n, i, along)?
+                give_back(mut n, i)?
+                note(n, "handed back to ${n.links[i].peer}")?
+            } else if driver.is_some() {
+                // A computer's mouse is here, and only its edge is armed, so this crossing was already
+                // on its way: put the cursor back inside the edge and let the other one go on.
+                land(mut n, i, along)?
+            } else {
+                n.tx.start(native.epoch(), along)
+                n.to = i
+                n.locks = n.s.locks()
+                n.tx.event(wire.LOCKS, 0, n.locks.to_i32(), 0)
+                if n.early_id == id { n.tx.motion(n.early_x, n.early_y) }
+                n.since = native.now_us()
+                n.dirty = true
+                note(n, "crossed out to ${n.links[i].peer}")?
+            }
+        },
+        .Leave { id } => {
+            if id == n.id && n.captured {
+                if n.tx.active { send_bye(mut n) }
+                settle(mut n)?
+            }
+        },
+        .KeysLost => {
+            // The way home by keyboard is gone too, so take it now.
+            if n.tx.active {
+                let along = n.tx.along
+                come_home(mut n, along)?
+                say("came home: the keyboard changed")?
+            }
+        },
+        .Scroll { dx, dy, wheel } => {
+            if n.tx.active {
+                n.tx.event(wire.SCROLL, if wheel { 1 } else { 0 }, (dx * 256.0).to_i32(), (dy * 256.0).to_i32())
+                n.dirty = true
+            }
+        },
+        .Button { code, down } => pressed(mut n, wire.BUTTON, code, down, ev.sent_us)?,
+        .Key { code, down } => pressed(mut n, wire.KEY, code, down, ev.sent_us)?,
+        .ScrollStop { x, y } => {
+            if n.tx.active {
+                n.tx.event(wire.SCROLL_STOP, 0, if x { 1 } else { 0 }, if y { 1 } else { 0 })
+                n.dirty = true
+            }
+        },
     }
 }
 
@@ -476,7 +493,6 @@ priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.s
     }
     configure(mut n, cfg)
     let (plain, reply) = (std.bytes.Bytes.with_capacity(wire.MAX_PACKET), std.bytes.Bytes.with_capacity(HANDSHAKE))
-    let ev = native.Event {}
     let buf: [u8; 1097] = [0; 1097]
     for l in n.links { say("waiting for ${l.peer}")? }
     while true {
@@ -500,7 +516,7 @@ priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.s
                 }
             }
         }
-        while n.s.next(mut ev) { on_local(mut n, ev)? }
+        while n.s.next() is .Some(ev) { on_local(mut n, ev)? }
         tick(mut n)?
         // New settings change which edges are armed, so tick again before waiting.
         if look(mut n, mut reload)? {

@@ -23,10 +23,6 @@ priv const NAME: [u8; 8] = b"hyprvein"
 priv const VIRTUAL: u32 = 1
 priv const PHYSICAL: u32 = 2
 
-/// Kinds of input held for a frame, beside `native.MOTION`, `BUTTON`, `KEY` and `SCROLL_STOP`.
-priv const DELTA: u32 = 100
-priv const DISCRETE: u32 = 101
-
 @derive(Copy, Eq)
 pub enum Iface {
     Handshake
@@ -171,14 +167,21 @@ pub struct Device {
     priv mapping: bool = false
 }
 
-/// Input held until its device's frame.
+/// What a device held until its frame.
+@derive(Copy)
+priv enum Held {
+    /// Handed over as it is.
+    Input(hyprvein.native.What)
+    /// A scroll delta, which only becomes an event with the frame's other scrolls.
+    Delta { x: f64, y: f64 }
+    /// Only the wheel sends this beside its delta.
+    Discrete
+}
+
 @derive(Copy)
 priv struct Pend {
     dev: u64
-    kind: u32
-    code: u32 = 0
-    x: f64 = 0.0
-    y: f64 = 0.0
+    held: Held
 }
 
 @derive(Copy, Eq)
@@ -502,7 +505,7 @@ priv fn Receiver.on_device(mut r: Receiver, d: u64, opcode: u32, data: [u8], mov
             // The keyboard starts too, but only the pointer says which activation this is.
             if r.has(d, .Pointer) {
                 r.emulating = true
-                q.push(hyprvein.native.Event { kind: hyprvein.native.ENTER, code: sequence }, now)
+                q.push(hyprvein.native.Event { what: .Enter { id: sequence } }, now)
             }
             r.devices[d].state = State.Emulating
         } else if state != State.RemovedFromClient {
@@ -562,7 +565,7 @@ priv fn Receiver.done(mut r: Receiver, d: u64, now: u64, mut q: hyprvein.native.
     r.devices[d].state = State.Paused
     if !r.has(d, .Keyboard) { return .Place(d) }
     // Hyprland replaced the keyboard mid-capture: no more keys until the next one.
-    if r.emulating { q.push(hyprvein.native.Event { kind: hyprvein.native.KEYS_LOST }, now) }
+    if r.emulating { q.push(hyprvein.native.Event { what: .KeysLost }, now) }
     .More
 }
 
@@ -575,21 +578,22 @@ priv fn Receiver.on_input(mut r: Receiver, obj: Obj, opcode: u32, data: [u8], mo
         r.devices[d].ifaces[obj.iface.index()] = 0
         return .More
     }
-    let p = Pend { dev: d, kind: 0 }
+    let held: Option<Held> = .None
+    let absolute: Option<(f64, f64)> = .None
     let what = ""
     let lacks = ""
     match obj.iface {
         .Pointer => {
             let x = c.f32(data)
             let y = c.f32(data)
-            p = Pend { kind: hyprvein.native.MOTION, x, y, ..p }
+            held = .Some(.Input(.Motion { dx: x, dy: y }))
             what = "pointer rel"
             lacks = "Pointer rel event for non-pointer device"
         },
         .PointerAbsolute => {
             let x = c.f32(data)
             let y = c.f32(data)
-            p = Pend { x, y, ..p }
+            absolute = .Some((x, y))
             what = "pointer abs"
             lacks = "Pointer abs event for non-pointer device"
         },
@@ -597,13 +601,13 @@ priv fn Receiver.on_input(mut r: Receiver, obj: Obj, opcode: u32, data: [u8], mo
             if opcode == 1 {
                 let x = c.f32(data)
                 let y = c.f32(data)
-                p = Pend { kind: DELTA, x, y, ..p }
+                held = .Some(.Delta { x, y })
                 lacks = "Scroll event for non-scroll device"
                 what = "pointer scroll"
             } else if opcode == 2 {
                 let _ = c.u32(data)
                 let _ = c.u32(data)
-                p = Pend { kind: DISCRETE, ..p }
+                held = .Some(.Discrete)
                 lacks = "Scroll discrete event for non-scroll device"
                 what = "pointer scroll discrete"
             } else {
@@ -611,7 +615,7 @@ priv fn Receiver.on_input(mut r: Receiver, obj: Obj, opcode: u32, data: [u8], mo
                 let y = c.u32(data)
                 let cancel = c.u32(data)
                 // The C shim ignored cancels, so they aren't kept.
-                if cancel == 0 { p = Pend { kind: hyprvein.native.SCROLL_STOP, x: if x != 0 { 1.0 } else { 0.0 }, y: if y != 0 { 1.0 } else { 0.0 }, ..p } }
+                if cancel == 0 { held = .Some(.Input(.ScrollStop { x: x != 0, y: y != 0 })) }
                 lacks = "Scroll stop event for non-scroll device"
                 what = "pointer scroll discrete"
             }
@@ -619,7 +623,7 @@ priv fn Receiver.on_input(mut r: Receiver, obj: Obj, opcode: u32, data: [u8], mo
         .Button => {
             let code = c.u32(data)
             let state = c.u32(data)
-            p = Pend { kind: hyprvein.native.BUTTON, code, x: if state != 0 { 1.0 } else { 0.0 }, ..p }
+            held = .Some(.Input(.Button { code, down: state != 0 }))
             lacks = "Button event for non-button device"
             what = "pointer button"
         },
@@ -638,7 +642,7 @@ priv fn Receiver.on_input(mut r: Receiver, obj: Obj, opcode: u32, data: [u8], mo
             }
             let code = c.u32(data)
             let state = c.u32(data)
-            p = Pend { kind: hyprvein.native.KEY, code, x: if state != 0 { 1.0 } else { 0.0 }, ..p }
+            held = .Some(.Input(.Key { code, down: state != 0 }))
             lacks = "Key event for non-keyboard device"
             what = "key"
         },
@@ -666,10 +670,10 @@ priv fn Receiver.on_input(mut r: Receiver, obj: Obj, opcode: u32, data: [u8], mo
     if !r.has(d, obj.iface) { return r.fail(lacks) }
     if !r.emulating_or_late(d, what) { return .Dead }
     if r.devices[d].state != State.Emulating { return .More }
-    if obj.iface == Iface.PointerAbsolute && !r.in_region(d, p.x, p.y) { return r.fail("abs position outside regions") }
-    if p.kind == 0 { return .More }
+    if absolute is .Some((x, y)) && !r.in_region(d, x, y) { return r.fail("abs position outside regions") }
+    let .Some(held) = held else { return .More }
     if r.pend.len() == PENDING { return r.fail("too much input without a frame") }
-    r.pend.push(p)
+    r.pend.push(Pend { dev: d, held })
     .More
 }
 
@@ -696,7 +700,7 @@ priv fn Receiver.frame(mut r: Receiver, d: u64, time: u64, now: u64, mut q: hypr
     if kept == r.pend.len() { return }
     r.pend.truncate(kept)
     if !r.scrolled { return }
-    q.push(hyprvein.native.Event { kind: hyprvein.native.SCROLL, code: if r.wheel { 1 } else { 0 }, x: r.scroll_x, y: r.scroll_y, sent_us: time }, now)
+    q.push(hyprvein.native.Event { what: .Scroll { dx: r.scroll_x, dy: r.scroll_y, wheel: r.wheel }, sent_us: time }, now)
     r.scroll_x = 0.0
     r.scroll_y = 0.0
     r.scrolled = false
@@ -704,17 +708,19 @@ priv fn Receiver.frame(mut r: Receiver, d: u64, time: u64, now: u64, mut q: hypr
 }
 
 priv fn Receiver.deliver(mut r: Receiver, p: Pend, time: u64, now: u64, mut q: hyprvein.native.Queue) {
-    if p.kind == DELTA {
-        r.scroll_x += p.x
-        r.scroll_y += p.y
-        r.scrolled = true
-    } else if p.kind == DISCRETE {
+    match p.held {
+        .Delta { x, y } => {
+            r.scroll_x += x
+            r.scroll_y += y
+            r.scrolled = true
+        },
         // Hyprland sends a wheel step as a delta plus a discrete event; only the wheel has the latter.
-        r.wheel = true
-    } else {
-        // The delta before a stop is zero.
-        if p.kind == hyprvein.native.SCROLL_STOP { r.scrolled = false }
-        q.push(hyprvein.native.Event { kind: p.kind, code: p.code, x: p.x, y: p.y, sent_us: time }, now)
+        .Discrete => { r.wheel = true },
+        .Input(what) => {
+            // The delta before a stop is zero.
+            if what is .ScrollStop { .. } { r.scrolled = false }
+            q.push(hyprvein.native.Event { what, sent_us: time }, now)
+        },
     }
 }
 
