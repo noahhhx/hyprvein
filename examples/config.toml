@@ -43,3 +43,9 @@ spin = false
 crossings = true
 # Print round-trip times to the other computer.
 stats = false
+
+[service]
+# Share when you log in, with no command to run. `hyprvein service` is what does it, and it is
+# started by the package's systemd user unit. Pair first. false leaves it off: the service starts,
+# says so, and exits. Setting this to false while it runs stops it.
+enabled = false

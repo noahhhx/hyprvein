@@ -31,7 +31,7 @@ test "an empty file is every default" {
     assert s.home == hyprvein.chord.DEFAULT
     assert s.port == 4343 && s.dscp == 46
     assert s.resend_us == 10_000 && s.return_us == 500_000 && s.offline_us == 3_000_000
-    assert !s.spin && !s.stats && s.crossings
+    assert !s.spin && !s.stats && s.crossings && !s.service
 }
 
 test "the smallest useful file names a peer and leaves the rest alone" {
@@ -64,12 +64,15 @@ test "every setting can be set" {
         [log]
         crossings = false
         stats = true
+
+        [service]
+        enabled = true
         """)?
     assert s.peers == [Peer { address: ip("10.0.0.7"), edge: .Bottom }]
     assert s.home == hyprvein.chord.parse("CTRL + ALT + Q")?
     assert s.port == 5000 && s.dscp == 0
     assert s.resend_us == 1000 && s.return_us == 250_000 && s.offline_us == 2_000_000
-    assert s.spin && s.stats && !s.crossings
+    assert s.spin && s.stats && !s.crossings && s.service
 }
 
 test "the limits of every range are allowed" {
@@ -92,6 +95,8 @@ test "an unknown table or setting is named with its dotted key" {
     assert why("port = 1\n") == "unknown setting port"
     assert why("[keys]\nrelease = \"F12\"\nextra = 1\n") == "unknown setting keys.extra"
     assert why("[network.inner]\nport = 1\n") == "unknown table network.inner"
+    assert why("[service]\nenabled = true\nauto = true\n") == "unknown setting service.auto"
+    assert why("[service]\nenabled = \"yes\"\n") == "service.enabled must be true or false, not \"yes\""
     assert why("[log]\nstats = true\nverbose = true\n") == "unknown setting log.verbose"
     assert why("${PEER}\ncolour = \"red\"\n") == "unknown setting peers[0].colour"
 }
@@ -205,6 +210,7 @@ test "rendered settings read back the same" {
         spin: true
         stats: true
         crossings: false
+        service: true
     }
     assert parse(render(custom))? == custom
     let several = Settings { peers: [Peer { address: ip("10.1.2.3"), edge: .Top }, Peer { address: ip("10.1.2.4"), edge: .Left }, Peer { address: ip("10.1.2.5"), edge: .Right }] }
@@ -223,6 +229,7 @@ test "rendered text shows every setting" {
     assert text.contains("port = 4343") && text.contains("dscp = 46")
     assert text.contains("resend_ms = 10") && text.contains("return_ms = 500") && text.contains("offline_ms = 3000")
     assert text.contains("spin = false") && text.contains("stats = false") && text.contains("crossings = true")
+    assert text.contains("[service]\nenabled = false")
 }
 
 test "the shipped example is the defaults plus its peer" {

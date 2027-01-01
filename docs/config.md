@@ -43,6 +43,12 @@ edge = "left"
 
 Pair with a new computer before you add it to the file. `hyprvein pair` and `hyprvein share` use the same port, so stop `hyprvein share` first. If the file names a computer that isn't paired, hyprvein says so and keeps the old settings.
 
+## Starting at login
+
+`[service] enabled = true` makes `hyprvein service` share. It is what the systemd user unit runs when you log in, so you don't start hyprvein yourself. It is off by default. While it is off, `hyprvein service` says so and exits. [Usage](usage.md#start-at-login) has the steps.
+
+The setting is not for `hyprvein share`, which always shares. Setting it to `false` while the service runs stops the service.
+
 ## Check the file
 
 ```sh

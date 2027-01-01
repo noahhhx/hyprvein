@@ -30,6 +30,8 @@ pub struct Settings {
     spin: bool = false
     stats: bool = false
     crossings: bool = true
+    /// Whether `hyprvein service` shares. Plain `share` ignores it.
+    service: bool = false
 }
 
 // Reading. A `Table` is one TOML table being read: each reader notes the key it took, so what
@@ -186,6 +188,10 @@ priv fn parse_noting(text: str, mut known: Vec<str>) -> Settings fails { Problem
         if perf.flag("spin")? is .Some(b) { s.spin = b }
         perf.done(mut known)?
     }
+    if root.sub("service")? is .Some(service) {
+        if service.flag("enabled")? is .Some(b) { s.service = b }
+        service.done(mut known)?
+    }
     if root.sub("log")? is .Some(log) {
         if log.flag("crossings")? is .Some(b) { s.crossings = b }
         if log.flag("stats")? is .Some(b) { s.stats = b }
@@ -208,7 +214,8 @@ pub fn render(s: Settings) -> str {
     out.push("[network]\nport = ${s.port}\ndscp = ${s.dscp}\n\n")
     out.push("[timeouts]\nresend_ms = ${s.resend_us / 1000}\nreturn_ms = ${s.return_us / 1000}\noffline_ms = ${s.offline_us / 1000}\n\n")
     out.push("[performance]\nspin = ${s.spin}\n\n")
-    out.push("[log]\ncrossings = ${s.crossings}\nstats = ${s.stats}\n")
+    out.push("[log]\ncrossings = ${s.crossings}\nstats = ${s.stats}\n\n")
+    out.push("[service]\nenabled = ${s.service}\n")
     out
 }
 
