@@ -171,7 +171,7 @@ priv const PTR2: u64 = 0xff00_0000_0000_0006
 priv fn next_event(mut s: Session) -> Option<Event> needs { Os, std.sys.Clock, std.sys.Stdio } {
     for _ in 0..50 {
         if s.next() is .Some(ev) { return .Some(ev) }
-        if s.wait(100, false) < 0 { return .None }
+        if s.wait(100, false).is_none() { return .None }
     }
     .None
 }
@@ -238,12 +238,12 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             s.move_by(256, 0)
             let flushed = s.flush()
             assert std.perf.heap_allocs() - allocs == 0 && std.perf.buffer_copies() - copies == 0
-            assert woke == HAS_INPUT && took is .Some(ev) && ev.sent_us == 4343 && flushed == 0
+            assert woke == .Some(Ready { input: true }) && took is .Some(ev) && ev.sent_us == 4343 && flushed
 
             // SIGTERM is blocked, so it waits in the signalfd, and every wait after says so.
             let _ = Wire.raise(15)
-            assert s.wait(100, false) & QUIT != 0
-            assert s.wait(100, false) & QUIT != 0
+            assert s.wait(100, false) is .Some(w) && w.quit
+            assert s.wait(100, false) is .Some(w) && w.quit
             let info = std.bytes.Bytes.zeroed(128)
             let _ = std.os.Libc.read(s.sig, mut info) ?? 0
 
@@ -267,7 +267,7 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             s.key(42, true)
             s.key(42, false)
             s.set_locks(2)
-            assert s.flush() == 0
+            assert s.flush()
             s.close()
             task.join_ok()
         }
@@ -334,17 +334,17 @@ test "a full socket keeps the requests, and they go out whole and in order as it
         s.pointer = 5
         for i in 0..2000 { s.move_by(i.to_i32(), 0) }
         let queued = s.tx.len()
-        assert s.flush() == -1 && !s.tx.is_empty()
+        assert !s.flush() && !s.tx.is_empty()
         let got = std.bytes.Bytes.new()
         let chunk = std.bytes.Bytes.zeroed(5000)
-        let flushed: i32 = -1
+        let flushed = false
         while got.len() < filled + queued {
             let n = Wire.recv(pair[1], mut chunk, 0x40) ?? 0
             if n > 0 { got.push_bytes(chunk.view_of()[0..n.to_u64()]) }
-            if flushed != 0 { flushed = s.flush() }
-            if n <= 0 && flushed == 0 && got.len() < filled + queued { break }
+            if !flushed { flushed = s.flush() }
+            if n <= 0 && flushed && got.len() < filled + queued { break }
         }
-        assert flushed == 0 && s.tx.is_empty() && got.len() == filled + queued
+        assert flushed && s.tx.is_empty() && got.len() == filled + queued
         let b = got.view_of()
         let ok = true
         for i in 0..2000 {
@@ -374,22 +374,22 @@ test "events cut across reads wait for their rest, on both sockets" {
         hyprvein.wayland.request(mut ev, capture, hyprvein.wayland.CAPTURE_ACTIVATED, [4, 10, 20, 2])
         hyprvein.wayland.request(mut ev, capture, hyprvein.wayland.CAPTURE_DEACTIVATED, [4])
         let _ = Wire.send(wl[1], ev.view_of()[0..10], 0)?
-        assert s.wait(20, false) == 0
+        assert s.wait(20, false) == .Some(Ready {})
         let _ = Wire.send(wl[1], ev.view_of()[10..30], 0)?
-        assert s.wait(20, false) == HAS_INPUT
+        assert s.wait(20, false) == .Some(Ready { input: true })
         assert s.next() is .Some(out) && out.what == .Origin { edge: .Right, id: 4, x: 10.0, y: 20.0 }
         let _ = Wire.send(wl[1], ev.view_of()[30..], 0)?
-        assert s.wait(20, false) == HAS_INPUT
+        assert s.wait(20, false) == .Some(Ready { input: true })
         assert s.next() is .Some(left) && left.what == .Leave { id: 4 } && s.next().is_none()
 
         let hello = std.bytes.Bytes.new()
         eis(mut hello, 0, 0, [1])
         let _ = Wire.send(ei[1], hello.view_of()[0..7], 0)?
-        assert s.wait(20, false) == 0
+        assert s.wait(20, false) == .Some(Ready {})
         let back = std.bytes.Bytes.zeroed(1024)
         assert (Wire.recv(ei[1], mut back, 0x40) ?? 0) <= 0
         let _ = Wire.send(ei[1], hello.view_of()[7..], 0)?
-        assert s.wait(20, false) == 0
+        assert s.wait(20, false) == .Some(Ready {})
         let n = Wire.recv(ei[1], mut back, 0x40) ?? 0
         assert n > 16 && std.bytes.load_u64_le(back, 0) == 0 && std.bytes.load_u32_le(back, 12) == 0
         s.close()
@@ -485,9 +485,9 @@ test "a crossing through a barrier that is not ours is released where it happene
         hyprvein.wayland.request(mut ev, 2, hyprvein.wayland.CAPTURE_ACTIVATED, [8, 70, 80, 9])
         hyprvein.wayland.request(mut ev, 2, hyprvein.wayland.CAPTURE_ACTIVATED, [9, 10, 20, 2])
         let _ = Wire.send(wl[1], ev, 0)?
-        assert s.wait(20, false) == HAS_INPUT
+        assert s.wait(20, false) == .Some(Ready { input: true })
         assert s.next() is .Some(out) && out.what is .Origin { edge: .Right, id: 9, .. } && s.next().is_none()
-        assert s.flush() == 0
+        assert s.flush()
         let back = std.bytes.Bytes.zeroed(256)
         let n = Wire.recv(wl[1], mut back, 0x40) ?? 0
         let b = back.view_of()[0..n.to_u64()]

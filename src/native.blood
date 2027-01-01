@@ -36,10 +36,16 @@ pub struct Event {
     pub recv_us: u64 = 0
 }
 
-pub const HAS_INPUT: i32 = 1
-pub const HAS_PACKET: i32 = 2
-/// SIGINT, SIGTERM or SIGHUP arrived, and stays set.
-pub const QUIT: i32 = 4
+/// What `Session.wait` woke for. None of them is a timeout.
+@derive(Copy, Eq, Show)
+pub struct Ready {
+    /// Captured input is queued.
+    pub input: bool = false
+    /// A packet is waiting on a socket.
+    pub packet: bool = false
+    /// SIGINT, SIGTERM or SIGHUP arrived, and stays set.
+    pub quit: bool = false
+}
 
 pub const QUEUE: u64 = 256
 
@@ -252,15 +258,15 @@ priv fn Session.req(mut s: Session, id: u32, opcode: u32, args: [u32]) needs { O
     if id != 0 && s.room(hyprvein.wayland.HEADER + 4 * args.len()) { hyprvein.wayland.request(mut s.tx, id, opcode, args) }
 }
 
-/// Send what is queued, the way libwayland's flush does: -1 when some is left, because the
+/// Send what is queued, the way libwayland's flush does. False when some is left, because the
 /// socket is full (it goes with the next flush) or gone.
-pub fn Session.flush(mut s: Session) -> i32 needs { Os } {
+pub fn Session.flush(mut s: Session) -> bool needs { Os } {
     while !s.tx.is_empty() {
         let fds = !s.tx_fds.is_empty()
         let n = try { if fds { s.send_fds()? } else { Sys.send(s.wl, s.tx.view_of(), MSG_DONTWAIT | MSG_NOSIGNAL)? } } catch {
             std.os.Errno { code } => {
                 if code == std.os.EINTR { continue }
-                return -1
+                return false
             },
         }
         s.tx.consume(n.to_u64())
@@ -269,7 +275,7 @@ pub fn Session.flush(mut s: Session) -> i32 needs { Os } {
             s.tx_fds.clear()
         }
     }
-    0
+    true
 }
 
 /// The iovec for `len` bytes of the page's data, written where `msghdr` can point at it.
@@ -298,7 +304,7 @@ priv fn Session.send_fds(mut s: Session) -> i64 needs { Os } fails { std.os.Errn
 
 /// Flush, waiting for room as libwayland does before it reads.
 priv fn Session.flush_all(mut s: Session) -> bool needs { Os } {
-    while s.flush() < 0 {
+    while !s.flush() {
         if s.tx.is_empty() { return true }
         let p = std.os.poll_batch(s.wl, POLLOUT)
         let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), -1) catch {
@@ -311,9 +317,9 @@ priv fn Session.flush_all(mut s: Session) -> bool needs { Os } {
     true
 }
 
-/// Read once. Bytes received, 0 at the end of the stream, -1 when nothing is waiting and -2 on
-/// an error.
-priv fn Session.wl_read(mut s: Session) -> i64 needs { Os } {
+/// Read once. False when the stream has ended or broken; true when something was read or nothing
+/// is waiting.
+priv fn Session.wl_read(mut s: Session) -> bool needs { Os } {
     if s.rx_at == s.rx_end {
         s.rx_at = 0
         s.rx_end = 0
@@ -324,7 +330,7 @@ priv fn Session.wl_read(mut s: Session) -> i64 needs { Os } {
     }
     let msg = MsgHdr { iov: s.iov(RX_READ), iovlen: 1, control: s.page + CTL, controllen: CTL_LEN }
     let n = Sys.recvmsg(s.wl, mut msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) catch {
-        std.os.Errno { code } => return if code == std.os.EAGAIN || code == std.os.EINTR { -1 } else { -2 },
+        std.os.Errno { code } => return code == std.os.EAGAIN || code == std.os.EINTR,
     }
     if n > 0 {
         let _ = Sys.copy_in(mut s.rx.slice_mut(s.rx_end, s.rx_end + n.to_u64()), s.page + DATA, n.to_u64())
@@ -344,7 +350,7 @@ priv fn Session.wl_read(mut s: Session) -> i64 needs { Os } {
             at += (len + 7) / 8 * 8
         }
     }
-    n
+    n != 0
 }
 
 priv fn Session.take_fd(mut s: Session) -> Option<i32> {
@@ -472,8 +478,7 @@ priv fn Session.roundtrip(mut s: Session) -> bool needs { Os, std.sys.Clock, std
         if s.dead || !s.flush_all() { return false }
         let p = std.os.poll_batch(s.wl, POLLIN)
         let _ = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), -1) ?? 0
-        let n = s.wl_read()
-        if n == 0 || n == -2 {
+        if !s.wl_read() {
             s.dead = true
             return false
         }
@@ -927,18 +932,18 @@ pub fn Session.close(mut s: Session) needs { Os } {
     s.page = 0
 }
 
-/// Wait for captured input (bit 1), a packet on any socket (bit 2), a signal to quit (bit 4, until the process
-/// ends) or the timeout (0); -1 when Hyprland is gone. `spin` polls without sleeping: lowest
-/// latency, one busy core.
+/// Wait for captured input, a packet on any socket, a signal to quit (until the process ends) or the
+/// timeout, which is `Ready` with nothing set; none when Hyprland is gone. `spin` polls without
+/// sleeping: lowest latency, one busy core.
 ///
 /// One `poll` takes 16 descriptors, 3 of them ours, so there can be 13 sockets. There is one for
 /// each edge, at most 4. Swapping the peers opens up to 4 more, but the swap ends before the next wait.
-pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { Os, std.sys.Clock, std.sys.Stdio } {
+pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> Option<Ready> needs { Os, std.sys.Clock, std.sys.Stdio } {
     let deadline = now_us() + timeout_ms.to_u64() * 1000
     while true {
         if s.q.full { s.dead = true }
-        if s.dead { return -1 }
-        if !s.q.is_empty() { return 1 }
+        if s.dead { return .None }
+        if !s.q.is_empty() { return .Some(Ready { input: true }) }
         let _ = s.flush()
         s.ei_flush()
         let now = now_us()
@@ -950,27 +955,26 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
         let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3 + s.sockets()), if spin { 0 } else { left }) catch {
             std.os.Errno { code } => {
                 if code == std.os.EINTR { continue }
-                return -1
+                return .None
             },
         }
         if n == 0 {
-            if left == 0 { return 0 }
+            if left == 0 { return .Some(Ready {}) }
             continue
         }
         if p.items[1].revents != 0 {
-            let got = s.wl_read()
-            if got == 0 || got == -2 { return -1 }
-            if !s.wl_dispatch(now_us()) { return -1 }
+            if !s.wl_read() { return .None }
+            if !s.wl_dispatch(now_us()) { return .None }
         }
         if p.items[0].revents != 0 { s.ei_service() }
         if s.q.full { s.dead = true }
-        if s.dead { return -1 }
+        if s.dead { return .None }
         let packet = false
         for i in 0..s.sockets() { packet = packet || p.items[3 + i].revents != 0 }
-        let ready = (if s.q.is_empty() { 0 } else { HAS_INPUT }) | (if packet { HAS_PACKET } else { 0 }) | (if p.items[2].revents != 0 { QUIT } else { 0 })
-        if ready != 0 { return ready }
+        let ready = Ready { input: !s.q.is_empty(), packet, quit: p.items[2].revents != 0 }
+        if ready.input || ready.packet || ready.quit { return .Some(ready) }
     }
-    -1
+    .None
 }
 
 pub fn Session.next(mut s: Session) -> Option<Event> { s.q.pop() }

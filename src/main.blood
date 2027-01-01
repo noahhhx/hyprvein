@@ -36,8 +36,17 @@ priv fn number(s: str) -> u64 fails { Failed } {
     std.num.parse_u64(s) catch { _ => fail Failed { why: "not a number: $s" } }
 }
 
-priv fn check(status: i32) fails { Failed } {
-    if status < 0 { fail Failed { why: "lost the connection to Hyprland" } }
+priv fn lost() -> Failed { Failed { why: "lost the connection to Hyprland" } }
+
+/// Fails unless `flush` sent everything.
+priv fn check(sent: bool) fails { Failed } {
+    if !sent { fail lost() }
+}
+
+/// What `wait` woke for; it fails when Hyprland is gone.
+priv fn heard(woke: Option<native.Ready>) -> native.Ready fails { Failed } {
+    let .Some(ready) = woke else { fail lost() }
+    ready
 }
 
 priv fn open(edges: u32) -> native.Session needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
@@ -78,10 +87,9 @@ priv fn wait_for(mut s: native.Session, awaited: Awaited, spin: bool) -> native.
         while s.next() is .Some(ev) {
             if awaited.is(ev) { return ev }
         }
-        let got = s.wait(2000, spin)
-        check(got)?
-        if got & native.QUIT != 0 { fail Failed { why: "interrupted" } }
-        if got == 0 { fail Failed { why: "timed out waiting for event ${awaited.name()}" } }
+        let got = heard(s.wait(2000, spin))?
+        if got.quit { fail Failed { why: "interrupted" } }
+        if !got.input && !got.packet && !got.quit { fail Failed { why: "timed out waiting for event ${awaited.name()}" } }
     }
 }
 
