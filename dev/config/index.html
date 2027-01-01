@@ -409,6 +409,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#starting-at-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting at login
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-the-file" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -802,6 +813,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#starting-at-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting at login
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-the-file" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -915,6 +937,9 @@
 <li>Change <code>port</code> on every computer. Computers with different ports can't hear each other.</li>
 </ul>
 <p>Pair with a new computer before you add it to the file. <code>hyprvein pair</code> and <code>hyprvein share</code> use the same port, so stop <code>hyprvein share</code> first. If the file names a computer that isn't paired, hyprvein says so and keeps the old settings.</p>
+<h2 id="starting-at-login">Starting at login</h2>
+<p><code>[service] enabled = true</code> makes <code>hyprvein service</code> share. It is what the systemd user unit runs when you log in, so you don't start hyprvein yourself. It is off by default. While it is off, <code>hyprvein service</code> says so and exits. <a href="../usage/#start-at-login">Usage</a> has the steps.</p>
+<p>The setting is not for <code>hyprvein share</code>, which always shares. Setting it to <code>false</code> while the service runs stops the service.</p>
 <h2 id="check-the-file">Check the file</h2>
 <div class="highlight"><pre><span></span><code>hyprvein<span class="w"> </span>config
 </code></pre></div>
@@ -966,6 +991,12 @@
 <span class="n">crossings</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
 <span class="c1"># Print round-trip times to the other computer.</span>
 <span class="n">stats</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span>
+
+<span class="k">[service]</span>
+<span class="c1"># Share when you log in, with no command to run. `hyprvein service` is what does it, and it is</span>
+<span class="c1"># started by the package's systemd user unit. Pair first. false leaves it off: the service starts,</span>
+<span class="c1"># says so, and exits. Setting this to false while it runs stops it.</span>
+<span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">false</span>
 </code></pre></div>
 <h3 id="keys-for-release">Keys for <code>release</code></h3>
 <p>Write modifiers first and one key last, joined with <code>+</code>, as in Hyprland's Lua binds. Case doesn't matter. A single key with no modifier also works, for example <code>release = "Pause"</code>. That key then never reaches the other computer.</p>

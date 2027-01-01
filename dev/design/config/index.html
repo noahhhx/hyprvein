@@ -579,6 +579,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#starting-at-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting at login
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-is-not-a-setting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -776,6 +787,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#starting-at-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting at login
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-is-not-a-setting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -857,6 +879,9 @@
 </ul>
 <p>SIGHUP doesn't reload. It arrives when you close the terminal, and hyprvein quits.</p>
 <p>The time between reads is not a setting, because it changes only how soon a saved file takes effect.</p>
+<h2 id="starting-at-login">Starting at login</h2>
+<p><code>[service] enabled</code> is a setting, not a <code>systemctl enable</code>. The package installs the unit already enabled, so nothing has to run after installing it, and the same file that names the computers says whether to share. A dotfiles repo or a NixOS configuration then carries the whole choice. Turning it off in the file stops the service, with no second command to remember. Like the other settings, it waits for a crossing to end.</p>
+<p>When the setting is off, <code>hyprvein service</code> says so and exits with status 0. It does not idle. People who don't use hyprvein then have no process running, and systemd doesn't restart a clean exit. The unit restarts only on failure, for example a wrong config file or a computer that isn't paired yet, so the service gets going soon after you fix it.</p>
 <h2 id="what-is-not-a-setting">What is not a setting</h2>
 <p>Both computers rely on some numbers, so changing one on one side would break the connection. These stay in the code:</p>
 <ul>

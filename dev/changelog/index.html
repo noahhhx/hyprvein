@@ -933,6 +933,9 @@
 <li>Share one computer's mouse and keyboard with several others, one for each screen edge. Write a <code>[[peers]]</code> for each computer in the config file, and <code>hyprvein share</code> connects to all of them. One computer going offline doesn't affect the others.</li>
 <li>Each computer's cursor goes only to its neighbours. A mouse that has crossed into one computer can't pass through it to a third.</li>
 <li>Changes to the config file apply when you save it, without a restart. If a crossing is on, they wait for its end. If the file has a mistake, hyprvein prints the error and keeps the old settings.</li>
+<li><code>hyprvein share</code> starts without a network. With no route to another computer it waits, and connects when a route appears, even on another network.</li>
+<li><code>hyprvein service</code> shares like <code>hyprvein share</code>, but only if the config file says <code>[service] enabled = true</code>. Otherwise it says so and exits. Turning the setting off while it runs stops it.</li>
+<li>A systemd user unit starts <code>hyprvein service</code> at login. The .deb and Nix packages install it enabled. With the plain binary, use the <code>hyprvein.service</code> release file.</li>
 </ul>
 <h3 id="changed">Changed</h3>
 <ul>
