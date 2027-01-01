@@ -1,0 +1,53 @@
+site_name: hyprvein
+site_description: Share one mouse and keyboard between Hyprland computers.
+site_url: https://noahhhx.github.io/hyprvein/
+repo_url: https://github.com/noahhhx/hyprvein
+repo_name: noahhhx/hyprvein
+docs_dir: docs
+strict: true
+
+theme:
+  name: material
+  custom_dir: docs-theme
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  font:
+    text: Inter
+    code: IBM Plex Mono
+  palette:
+    scheme: slate
+  features:
+    - content.code.copy
+    - navigation.footer
+
+extra_css:
+  - assets/extra.css
+
+extra:
+  generator: false
+  version:
+    provider: mike
+    default: latest
+
+plugins:
+  - search
+  - mike:
+      canonical_version: latest
+      alias_type: copy
+
+markdown_extensions:
+  - attr_list
+  - md_in_html
+  - admonition
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.snippets:
+      check_paths: true
+
+nav:
+  - Home: index.md
+  - Install: install.md
+  - Usage: usage.md
+  - Design: design.md
+  - Changelog: changelog.md
