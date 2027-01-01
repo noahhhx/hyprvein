@@ -204,6 +204,39 @@ test "the shipped example is the defaults plus its peer" {
     }
 }
 
+/// The dotted name of every table and setting in `v`.
+priv fn names(v: toml.Value, path: str, mut out: Vec<str>) {
+    if v is .Array(items) {
+        for i in 0..items.len() { names(items[i].clone(), "$path[$i]", mut out) }
+    }
+    let .Table(entries) = v else { return }
+    for e in entries {
+        let name = if path.is_empty() { e.key.clone() } else { "$path.${e.key}" }
+        out.push(name.clone())
+        names(e.value, name, mut out)
+    }
+}
+
+priv fn names_in(text: str) -> Vec<str> fails { toml.Error } {
+    let out: Vec<str> = []
+    names(toml.parse(text)?, "", mut out)
+    out.sort()
+    out
+}
+
+// Fails when a setting was added in one place only. The docs show the example, so this covers them.
+test "the example and `hyprvein config` list every setting the parser takes" {
+    provide { std.sys.Host } {
+        let example = std.sys.Fs.read_text("examples/config.toml")?
+        let accepted: Vec<str> = []
+        parse_noting(example, mut accepted)?
+        accepted.sort()
+        assert accepted.contains("peers[0].edge") && accepted.contains("network.port")
+        assert names_in(example)? == accepted
+        assert names_in(render(Settings { peers: [peer()] }))? == accepted
+    }
+}
+
 priv fn user() -> str { "/home/me/.config/hyprvein/config.toml" }
 
 priv fn etc() -> str { "/etc/xdg/hyprvein/config.toml" }

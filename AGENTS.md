@@ -2,6 +2,15 @@
 
 Add every user-visible change to `CHANGELOG.md`, under Unreleased.
 
+## Config first
+
+- Make behaviour a user could reasonably want to change a setting, not a constant. A timeout, a
+  hotkey or a log line is a setting. A packet field or a key code is not.
+- Add a setting to `parse` and `render` in `src/config.blood`, and to `examples/config.toml` with its
+  default and range. A test fails if one of them is missing. The default keeps today's behaviour.
+- If both computers must agree on a value, keep it in the code and explain it in
+  `docs/design/config.md`, under "What is not a setting".
+
 ## Working with Blood
 
 - Load the `blood` skill before touching `.blood` files, and don't guess syntax
