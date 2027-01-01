@@ -62,7 +62,18 @@ Known limits:
 
 ## Latency
 
-These numbers were measured with the C shim that the Blood code replaced.
+The two tables below were measured with the C shim that the Blood code replaced. This one compares the two, alternating the builds on the same VMs, 6 runs each. It shows the median run's p50, with the range over the runs.
+
+| p50 | C shim | Blood |
+|---|---|---|
+| Our write to Hyprland | 17 us (16-17) | 13 us (13-13) |
+| Hyprland to us | 20 us (20-46) | 13 us (13-14) |
+| Hyprland to us, `spin` | 8 us (8-9) | 4 us (3-4) |
+| Full loop | 100 us (98-119) | 88 us (85-101) |
+| Input to ack | 400 us (394-427) | 408 us (377-420) |
+| Input to ack, `spin` | 316 us (312-321) | 311 us (288-315) |
+
+Input to ack shows no difference beyond the noise: the network and the VMs dominate it. Capturing a motion takes two system calls instead of three, because libei made an extra `epoll_wait`.
 
 Between the two lab VMs, one-pixel steps, 3000 samples each. "Input to ack" runs from just before sending to the ack that follows injection, so it is a round trip. It leaves out capture on the first computer.
 
