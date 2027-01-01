@@ -36,7 +36,7 @@ pub struct Event {
     pub recv_us: u64 = 0
 }
 
-/// What `Session.wait` woke for. None of them is a timeout.
+/// What `Session.wait` woke for. With nothing set, it timed out.
 @derive(Copy, Eq, Show)
 pub struct Ready {
     /// Captured input is queued.
@@ -933,7 +933,7 @@ pub fn Session.close(mut s: Session) needs { Os } {
 }
 
 /// Wait for captured input, a packet on any socket, a signal to quit (until the process ends) or the
-/// timeout, which is `Ready` with nothing set; none when Hyprland is gone. `spin` polls without
+/// timeout; `.None` when Hyprland is gone. `spin` polls without
 /// sleeping: lowest latency, one busy core.
 ///
 /// One `poll` takes 16 descriptors, 3 of them ours, so there can be 13 sockets. There is one for

@@ -60,46 +60,24 @@ priv fn report(name: str, mut us: Vec<u64>) needs { std.sys.Stdio } fails { Fail
     say("$name p50=${us[n / 2]} p99=${us[n * 99 / 100]} max=${us[n - 1]} us (n=$n)")?
 }
 
-/// What `bench` waits for.
-@derive(Copy, Eq)
-priv enum Awaited {
-    Ready
-    Motion
-}
-
-priv fn Awaited.name(a: Awaited) -> str {
-    match a {
-        .Ready => "ready",
-        .Motion => "motion",
-    }
-}
-
-priv fn Awaited.is(a: Awaited, ev: native.Event) -> bool {
-    match (a, ev.what) {
-        (.Ready, .Ready { .. }) => true,
-        (.Motion, .Motion { .. }) => true,
-        _ => false,
-    }
-}
-
-priv fn wait_for(mut s: native.Session, awaited: Awaited, spin: bool) -> native.Event needs { native.Os, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+priv fn wait_for(mut s: native.Session, name: str, spin: bool, wanted: (native.What) -> bool) -> native.Event needs { native.Os, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     loop {
         while s.next() is .Some(ev) {
-            if awaited.is(ev) { return ev }
+            if wanted(ev.what) { return ev }
         }
         let got = heard(s.wait(2000, spin))?
         if got.quit { fail Failed { why: "interrupted" } }
-        if !got.input && !got.packet && !got.quit { fail Failed { why: "timed out waiting for event ${awaited.name()}" } }
+        if !got.input && !got.packet { fail Failed { why: "timed out waiting for $name" } }
     }
 }
 
 priv fn bench(n: u64, spin: bool) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
     if n == 0 { fail Failed { why: "N must be at least 1" } }
     let s = open(Edge.Right.bit())?
-    let _ = wait_for(mut s, .Ready, spin)?
+    let _ = wait_for(mut s, "the barrier", spin) { w => w is .Ready { .. } }?
     s.arm(Edge.Right.bit())
     s.move_by(20000 * 256, 0)
-    let _ = wait_for(mut s, .Motion, spin)?
+    let _ = wait_for(mut s, "motion", spin) { w => w is .Motion { .. } }?
 
     let total: Vec<u64> = Vec.with_capacity(n)
     let deliver: Vec<u64> = Vec.with_capacity(n)
@@ -110,7 +88,7 @@ priv fn bench(n: u64, spin: bool) needs { native.Os, std.sys.Clock, std.sys.Env,
         s.move_by(step, 0)
         check(s.flush())?
         let sent = native.now_us()
-        let ev = wait_for(mut s, .Motion, spin)?
+        let ev = wait_for(mut s, "motion", spin) { w => w is .Motion { .. } }?
         total.push(ev.recv_us - start)
         deliver.push(ev.recv_us - ev.sent_us)
         send.push(sent - start)
