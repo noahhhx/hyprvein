@@ -4,6 +4,8 @@
 
 ### Added
 
+- A config file, `~/.config/hyprvein/config.toml`. It sets the other computer, its edge, the hotkey, the port, timeouts and more. With it, `hyprvein pair` and `hyprvein share` need no arguments. See [Configuration](https://noahhhx.github.io/hyprvein/latest/config/).
+- `hyprvein config` checks the file and prints every setting in use. `--config FILE` uses another file.
 - Documentation at <https://noahhhx.github.io/hyprvein/>, with a version for each release.
 
 ### Changed

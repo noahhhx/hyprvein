@@ -6,4 +6,4 @@ status=0
 output=$("$1" 2>&1) || status=$?
 echo "$output"
 [ "$status" -eq 1 ]
-[[ $output == "usage: hyprvein pair PEER_IP"* ]]
+[[ $output == "usage: hyprvein pair [PEER_IP]"* ]]

@@ -1,0 +1,37 @@
+# hyprvein's settings. Copy this file to ~/.config/hyprvein/config.toml.
+#
+# Every value here is the default, except for [[peers]], which has none. Leave out what you don't
+# change. Run `hyprvein config` to check the file and see the settings in use.
+
+# The computer to share with, and the screen edge that leads to it: left, right, top or bottom.
+# hyprvein shares with one computer for now, so write one [[peers]].
+[[peers]]
+address = "192.168.1.20"
+edge = "right"
+
+[keys]
+# Brings the cursor back. Modifiers are CTRL, SHIFT, ALT and SUPER, and count on either side of the
+# keyboard. Keys go by their place on a US keyboard.
+release = "CTRL + SUPER + Escape"
+
+[network]
+# The UDP port. It must be the same on both computers.
+port = 4343
+# The priority mark (DSCP, 0 to 63) on each packet. 46 asks for low delay. 0 is no mark.
+dscp = 46
+
+[timeouts]
+# Send again after this long without an answer (1 to 50).
+resend_ms = 10
+# Bring the cursor back when the other computer has been silent this long (250 to 60000).
+return_ms = 500
+# Stop the edge from capturing after this much silence (2000 to 60000, and more than return_ms).
+offline_ms = 3000
+
+[performance]
+# Poll without sleeping. Latency is lower, and one core stays busy.
+spin = false
+
+[log]
+# Print round-trip times to the other computer.
+stats = false

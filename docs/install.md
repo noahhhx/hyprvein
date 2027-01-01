@@ -4,7 +4,7 @@
 
 - Hyprland 0.56 or newer on both computers. Check with `hyprctl version`. Tested with 0.57.2.
 - x86_64 Linux.
-- UDP port 4343 open on both computers.
+- UDP port 4343 open on both computers. You can [choose another](config.md).
 
 The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for the .deb), or newer. The .deb and Nix install the library for you.
 

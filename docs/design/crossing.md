@@ -1,6 +1,6 @@
 # Crossing screens
 
-Both computers use UDP port 4343. Each packet carries one batch of input.
+Both computers use the same UDP port, 4343 unless you change it. Each packet carries one batch of input.
 
 ## Arriving
 
@@ -30,4 +30,4 @@ A crossing also ends when you press the hotkey, when Hyprland takes the mouse ba
 
 ## Losing the other computer
 
-After 0.5 seconds of silence, the mouse returns, and held buttons and keys are released. After 3 seconds, the edge stops capturing until the other computer is back.
+After 0.5 seconds of silence, the mouse returns, and held buttons and keys are released. After 3 seconds, the edge stops capturing until the other computer is back. Both times, and the 10 ms above, are [settings](../config.md#settings).

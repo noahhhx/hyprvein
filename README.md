@@ -40,6 +40,16 @@ hyprvein share left 192.168.1.10    # on the right computer
 
 **Come back.** Push the cursor back, or press **Ctrl+Super+Escape**.
 
+**Keep it.** Put the other computer in `~/.config/hyprvein/config.toml`. Then `hyprvein share` needs no
+arguments. You can also change the hotkey, port, and timeouts there. See
+[every setting](https://noahhhx.github.io/hyprvein/latest/config/).
+
+```toml
+[[peers]]
+address = "192.168.1.20"
+edge = "right"
+```
+
 The [usage guide](https://noahhhx.github.io/hyprvein/latest/usage/) covers the options and what to do
 when something goes wrong.
 
