@@ -1,0 +1,128 @@
+/// Applying the config file's changes while `share` runs, without a restart.
+///
+/// `look` is called from the event loop. It reads the file only while nothing crosses, so a
+/// change waits for the crossing's end and the hotkey or a timeout can never change under the
+/// user. `Settle` decides when a change has settled, and `apply` makes it.
+namespace hyprvein
+
+/// How often to look at the file. Not a setting: it only decides how soon a change shows, and the
+/// loop wakes this often anyway (see `patience`). There is no inotify, so an editor that replaces
+/// the file, a link into `/nix/store` and a file that appears earlier in the XDG order are found
+/// the same way.
+priv const LOOK_US: u64 = 250_000
+
+/// What `share` needs to look at the settings again.
+pub struct Reload {
+    /// `--config FILE`, and the words on the command line, which still win after a reload.
+    file: Option<str>
+    words: Vec<str>
+    /// The state directory, where the keys of the computers we are paired with are.
+    place: str
+    settle: Settle
+    /// When to look next.
+    at: u64 = 0
+}
+
+/// Nobody is crossing, either way, and none is about to: no capture is on, so the mouse is ours.
+priv fn calm(n: Node) -> bool { !n.captured && !n.tx.active && here(n).is_none() }
+
+/// The link to the computer at `address`, as written in the config file.
+priv fn link_to(n: Node, address: str) -> Option<u64> {
+    for i in 0..n.links.len() {
+        if n.links[i].peer == address { return .Some(i) }
+    }
+    .None
+}
+
+priv fn port_taken(port: u16, peer: str) -> Failed {
+    Failed { why: "cannot use UDP port $port with $peer (is hyprvein already running?)" }
+}
+
+/// Run with `new` in place of `n.cfg`, all or nothing. What can fail comes first: the channel of each
+/// computer that is new, and a socket for it (or for every computer, if the port moved). If any fails,
+/// the sockets opened so far are closed and `n` is as it was. Then the links change over, and sockets
+/// that are no longer used are closed.
+///
+/// A computer is the same computer if its address is, and then it keeps its channel and everything
+/// else, even if its edge changed. Only while nothing crosses: `n.to` and the indices of `links`
+/// mean nothing otherwise.
+priv fn apply(mut n: Node, new: config.Settings, place: str) needs { native.Os, std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    let moved = new.port != n.cfg.port
+    let links: Vec<Link> = []
+    let kept: Vec<bool> = []
+    for p in new.peers {
+        let peer = p.address.text()
+        if link_to(n, peer) is .Some(j) {
+            let l = n.links[j].clone()
+            l.edge = p.edge
+            links.push(l)
+            kept.push(true)
+        } else {
+            links.push(Link { edge: p.edge, peer, chan: open_channel(place, p.address)? })
+            kept.push(false)
+        }
+    }
+    let opened: Vec<native.Udp> = []
+    for i in 0..links.len() {
+        if kept[i] && !moved { continue }
+        let .Some(udp) = n.s.connect(new.peers[i].address, new.port, new.dscp) else {
+            for u in opened { n.s.disconnect(u) }
+            fail port_taken(new.port, links[i].peer)
+        }
+        links[i].udp = udp
+        opened.push(udp)
+    }
+    // Nothing fails from here on, but the news.
+    let old = std.mem.replace(mut n.links, move links)
+    for l in old {
+        let gone = new.peers.filter { p => p.address.text() == l.peer }.is_empty()
+        if moved || gone { n.s.disconnect(l.udp) }
+    }
+    for l in n.links {
+        if l.udp.dscp() != new.dscp { l.udp.mark(new.dscp) }
+    }
+    configure(mut n, new)
+    // A removed computer's edge is let go by `tick`, as an edge that is no longer up.
+    for i in 0..n.links.len() {
+        if !kept[i] { say("waiting for ${n.links[i].peer}")? }
+    }
+}
+
+/// Tell that the settings in the file are not in use, and why.
+priv fn keep_old(why: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(why)
+    std.sys.Stdio.eprintln("keeping the old settings")
+}
+
+/// Look at the file again, if it is time and nothing crosses, and make what has settled. Whether
+/// the settings changed. Not for use in the middle of a crossing, which is why it checks.
+priv fn look(mut n: Node, mut r: Reload) -> bool needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Failed } {
+    if !calm(n) { return false }
+    let now = native.now_us()
+    if now < r.at { return false }
+    r.at = now + LOOK_US
+    let seen = r.settle.see(resolve(r.file, r.words), n.cfg)
+    warn(seen.fresh)
+    match seen.step {
+        .Quiet => false,
+        .Tell(why) => {
+            keep_old(why)
+            false
+        },
+        .Change(new) => {
+            let refused: Option<str> = try {
+                apply(mut n, new, r.place)?
+                .None
+            } catch {
+                Failed { why } => .Some(why.clone()),
+            }
+            if refused is .Some(why) {
+                if r.settle.refused(why) { keep_old(why) }
+                return false
+            }
+            r.settle.applied()
+            say("applied the new settings")?
+            true
+        },
+    }
+}
