@@ -1,0 +1,86 @@
+namespace hyprvein.chord
+
+priv fn why(text: str) -> str {
+    match try parse(text) {
+        .Err(b) => b.why.clone()
+        .Ok(_) => ""
+    }
+}
+
+test "the default is Ctrl, Super and Escape" {
+    assert parse("CTRL + SUPER + Escape")? == DEFAULT
+    assert DEFAULT.text() == "CTRL + SUPER + Escape"
+}
+
+test "blanks are optional and case does not matter" {
+    let want = Chord { mods: 1 | 8, key: 16 }
+    assert parse("CTRL+SUPER+Q")? == want
+    assert parse("  ctrl   +super+   q ")? == want
+    assert parse("Control + Super + q")? == want
+    assert parse("SUPER + CTRL + Q")? == want
+}
+
+test "a key alone is a chord, and any modifiers may come with it" {
+    assert parse("F12")? == Chord { mods: 0, key: 88 }
+    assert parse("Pause")? == Chord { mods: 0, key: 119 }
+    assert parse("ctrl + shift + alt + super + Delete")? == Chord { mods: 15, key: 111 }
+}
+
+test "the named keys are the ones on a US keyboard" {
+    let cases: Vec<(str, u32)> = [
+        ("a", 30), ("z", 44), ("0", 11), ("9", 10), ("F1", 59), ("f11", 87), ("f24", 194)
+        ("Escape", 1), ("esc", 1), ("Tab", 15), ("space", 57), ("Return", 28), ("enter", 28)
+        ("BackSpace", 14), ("Delete", 111), ("Insert", 110), ("Home", 102), ("End", 107)
+        ("Page_Up", 104), ("Page_Down", 109), ("Up", 103), ("Down", 108), ("Left", 105), ("Right", 106)
+        ("Print", 99), ("Scroll_Lock", 70), ("Pause", 119), ("Menu", 127), ("Grave", 41), ("Minus", 12)
+        ("Equal", 13), ("BracketLeft", 26), ("BracketRight", 27), ("Backslash", 43), ("Semicolon", 39)
+        ("Apostrophe", 40), ("Comma", 51), ("Period", 52), ("Slash", 53), ("Caps_Lock", 58), ("Num_Lock", 69)
+        ("KP_0", 82), ("KP_9", 73), ("KP_Enter", 96)
+    ]
+    for (name, code) in cases { assert parse(name)?.key == code }
+}
+
+test "every key name is unique and is written back the way it was read" {
+    for i in 0..KEYS.len() {
+        for j in 0..KEYS.len() {
+            if i != j { assert !std.text.eq_ignore_ascii_case(KEYS[i].0, KEYS[j].0) }
+        }
+        assert parse(KEYS[i].0)? == Chord { mods: 0, key: KEYS[i].1 }
+    }
+    for i in 0..KEYS.len() {
+        let c = Chord { mods: 0, key: KEYS[i].1 }
+        assert parse(c.text())? == c
+    }
+    for m in 0u8..16 {
+        let c = Chord { mods: m, key: 30 }
+        assert parse(c.text())? == c
+    }
+}
+
+test "a modifier is matched by its left or right key" {
+    let c = parse("CTRL + SUPER + Escape")?
+    assert c.modifiers() == [(29, 97), (125, 126)]
+    assert parse("Escape")?.modifiers().is_empty()
+    assert parse("SHIFT + ALT + x")?.modifiers() == [(42, 54), (56, 100)]
+}
+
+test "modifiers alone are refused, naming the modifier" {
+    assert why("CTRL").contains("must end with a key, not the modifier CTRL")
+    assert why("CTRL + SUPER").contains("not the modifier SUPER")
+    assert why("shift").contains("modifier SHIFT")
+}
+
+test "each way a chord can be wrong says what is wrong" {
+    assert why("").contains("is empty")
+    assert why("   ").contains("is empty")
+    assert why("CTRL +").contains("nothing between two + signs")
+    assert why("+ Q").contains("nothing between two + signs")
+    assert why("CTRL + + Q").contains("nothing between two + signs")
+    assert why("CTRL + SUPER + Bogus").contains("\"Bogus\"")
+    assert why("CTRL + SUPER + Bogus").contains("not a key")
+    assert why("Q + CTRL").contains("must end with a key")
+    assert why("Q + W").contains("\"Q\" before the key")
+    assert why("CTRL + CTRL + Q").contains("names CTRL twice")
+    assert why("ctrl + Control + Q").contains("names CTRL twice")
+    assert why("Control_L").contains("not a key")
+}

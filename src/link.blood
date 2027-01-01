@@ -21,11 +21,9 @@ priv const REPEAT_US: u64 = 1000
 /// No repeat starts this soon after the press, so a macro's quick double press is real.
 priv const REPEAT_DELAY_US: u64 = 30_000
 
-/// Escape ends the crossing while one key of each pair is held: Ctrl and Super, left or right.
-priv const HOME_KEY: u32 = 1
-priv const HOME_MODS: [[u32; 2]; 2] = [[29, 97], [125, 126]]
-
 pub struct Sender {
+    /// Pressing its key with its modifiers held ends the crossing. More modifiers held are fine.
+    home: chord.Chord = chord.DEFAULT
     active: bool = false
     epoch: u64 = 0
     along: u32 = 0
@@ -89,8 +87,8 @@ pub fn Sender.event(mut s: Sender, kind: u32, code: u32, a: i32, b: i32) {
 }
 
 priv fn home_chord(s: Sender) -> bool {
-    for pair in HOME_MODS {
-        if !s.down.contains(Press { kind: native.KEY, code: pair[0] }) && !s.down.contains(Press { kind: native.KEY, code: pair[1] }) {
+    for (left, right) in s.home.modifiers() {
+        if !s.down.contains(Press { kind: native.KEY, code: left }) && !s.down.contains(Press { kind: native.KEY, code: right }) {
             return false
         }
     }
@@ -101,7 +99,7 @@ priv fn home_chord(s: Sender) -> bool {
 priv fn record(mut s: Sender, kind: u32, code: u32, pressed: bool) -> bool {
     let p = Press { kind, code }
     if pressed {
-        if kind == native.KEY && code == HOME_KEY && home_chord(s) { return true }
+        if kind == native.KEY && code == s.home.key && home_chord(s) { return true }
         s.down.push(p)
     } else if s.down.contains(p) {
         s.down.retain { q => q != p }

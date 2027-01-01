@@ -236,3 +236,57 @@ test "Escape alone, or with only Ctrl or Super, is an ordinary key" {
         assert s.events.len() == held.len() + 1
     }
 }
+
+/// A sender whose way home is `text`.
+priv fn homing(text: str) -> Sender {
+    let s = Sender { home: chord.parse(text) ?? chord.DEFAULT }
+    s.start(1, 0)
+    s
+}
+
+test "a configured chord goes home, and the old one then does not" {
+    let s = homing("CTRL + ALT + Q")
+    assert !s.press(native.KEY, 29, true, 0)
+    assert !s.press(native.KEY, 100, true, 1)
+    assert s.press(native.KEY, 16, true, 2)
+    assert s.events.len() == 2
+
+    let old = homing("CTRL + ALT + Q")
+    old.press(native.KEY, 29, true, 0)
+    old.press(native.KEY, 125, true, 1)
+    assert !old.press(native.KEY, 1, true, 2)
+    assert old.events.len() == 3
+}
+
+test "the chord needs each of its modifiers, and more held do no harm" {
+    let short: Vec<Vec<u32>> = [[], [29], [100], [42, 29]]
+    for held in short {
+        let s = homing("CTRL + ALT + Q")
+        for code in held { s.press(native.KEY, code, true, 0) }
+        assert !s.press(native.KEY, 16, true, 1)
+    }
+    let s = homing("SHIFT + Q")
+    let extra: Vec<u32> = [29, 125, 54]
+    for code in extra { s.press(native.KEY, code, true, 0) }
+    assert s.press(native.KEY, 16, true, 1)
+}
+
+test "a bare key can be the chord" {
+    let s = homing("F12")
+    assert !s.press(native.KEY, 1, true, 0)
+    assert s.press(native.KEY, 88, true, 1)
+    // Held modifiers don't stop it either.
+    s.press(native.KEY, 29, true, 2)
+    assert s.press(native.KEY, 88, true, 3)
+    // A mouse button that shares the number is not the key.
+    assert !s.press(native.BUTTON, 88, true, 4)
+}
+
+test "the chord key is not sent when it goes home, and its release is owed" {
+    let s = homing("Pause")
+    assert s.press(native.KEY, 119, true, 0)
+    assert s.events.len() == 0
+    s.press(native.KEY, 119, false, 10)
+    s.release_held()
+    assert s.events.len() == 0 && s.owed.contains(Press { kind: native.KEY, code: 119 })
+}
