@@ -24,7 +24,6 @@ priv const REPEAT_DELAY_US: u64 = 30_000
 pub struct Sender {
     /// Pressing its key with its modifiers held ends the crossing. More modifiers held are fine.
     home: chord.Chord = chord.DEFAULT
-    active: bool = false
     epoch: u64 = 0
     along: u32 = 0
     seq: u32 = 0
@@ -45,7 +44,6 @@ pub struct Sender {
 
 /// Begin a crossing. `epoch` must be higher than any before it.
 pub fn Sender.start(mut s: Sender, epoch: u64, along: u32) {
-    s.active = true
     s.epoch = epoch
     s.along = along
     s.seq = 0
@@ -159,7 +157,6 @@ pub fn Sender.on_ack(mut s: Sender, head: wire.Head) {
 
 /// `MOTION` ops carry their delta in `a` and `b`, in 1/256 px.
 pub struct Receiver {
-    active: bool = false
     epoch: u64 = 0
     seen: u32 = 0
     applied: u32 = 0
@@ -169,7 +166,6 @@ pub struct Receiver {
 }
 
 pub fn Receiver.start(mut r: Receiver, epoch: u64) {
-    r.active = true
     r.epoch = epoch
     r.seen = 0
     r.applied = 0
@@ -211,7 +207,6 @@ pub fn Receiver.apply(mut r: Receiver, head: wire.Head, data: [u8], mut ops: Vec
 
 /// End the crossing, releasing whatever is still held.
 pub fn Receiver.stop(mut r: Receiver, mut ops: Vec<wire.Input>) {
-    r.active = false
     for p in r.held {
         ops.push(wire.Input { kind: p.kind, code: p.code, x: 0, y: 0, a: 0, b: 0 })
     }

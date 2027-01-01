@@ -24,7 +24,7 @@ pub struct Reload {
 }
 
 /// Nobody is crossing, either way, and none is about to: no capture is on, so the mouse is ours.
-priv fn calm(n: Node) -> bool { !n.captured && !n.tx.active && here(n).is_none() }
+priv fn calm(n: Node) -> bool { !n.captured && n.mouse == .Home }
 
 priv fn link_to(n: Node, address: str) -> Option<u64> {
     for i in 0..n.links.len() {
@@ -43,7 +43,7 @@ priv fn port_taken(port: u16, peer: str) -> Failed {
 /// that are no longer used are closed.
 ///
 /// A computer is the same computer if its address is, and then it keeps its channel and everything
-/// else, even if its edge changed. On a new port it must be heard again first. Only while nothing crosses: `n.to` and the indices of `links`
+/// else, even if its edge changed. On a new port it must be heard again first. Only while nothing crosses: the link indices in `n.mouse`
 /// mean nothing otherwise.
 priv fn apply(mut n: Node, new: config.Settings, place: str) needs { native.Os, std.sys.Stdio, std.sys.Fs } fails { Failed } {
     let moved = new.port != n.cfg.port
