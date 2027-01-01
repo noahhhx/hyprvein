@@ -398,6 +398,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#changing-the-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing the file
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-the-file" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -780,6 +791,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#changing-the-file" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing the file
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#check-the-file" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -867,7 +889,7 @@
 <span class="n">edge</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"right"</span>
 </code></pre></div>
 <p>Then <code>hyprvein pair</code> and <code>hyprvein share</code> need no arguments.</p>
-<p>hyprvein reads the file once, at start. Restart it after a change.</p>
+<p>You can <a href="#changing-the-file">change the file</a> while <code>hyprvein share</code> runs.</p>
 <h2 id="several-computers">Several computers</h2>
 <p>Write a <code>[[peers]]</code> for each computer. Each has its own edge, so you can share with up to four:</p>
 <div class="highlight"><pre><span></span><code><span class="k">[[peers]]</span>
@@ -884,6 +906,15 @@
 <li>The cursor goes only to the computer next to it. A mouse that has crossed into one computer can't pass through it to a third. Push it back here first.</li>
 <li>Pair with each computer in turn. <code>hyprvein pair</code> with no address works only when the file names one computer. With several, name the one: <code>hyprvein pair 192.168.1.30</code>.</li>
 </ul>
+<h2 id="changing-the-file">Changing the file</h2>
+<p><code>hyprvein share</code> applies changes when you save the file. Every setting changes without a restart, including the computers and their edges. It prints <code>applied the new settings</code>.</p>
+<ul>
+<li>During a crossing, the change waits until the cursor is back. The hotkey and the timeouts never change while you use another computer.</li>
+<li>If the file has a mistake, hyprvein prints the same error as <code>hyprvein config</code> and keeps the old settings.</li>
+<li><a href="#command-line">Words on the command line</a> still win over the file.</li>
+<li>Change <code>port</code> on every computer. Computers with different ports can't hear each other.</li>
+</ul>
+<p>Pair with a new computer before you add it to the file. <code>hyprvein pair</code> and <code>hyprvein share</code> use the same port, so stop <code>hyprvein share</code> first. If the file names a computer that isn't paired, hyprvein says so and keeps the old settings.</p>
 <h2 id="check-the-file">Check the file</h2>
 <div class="highlight"><pre><span></span><code>hyprvein<span class="w"> </span>config
 </code></pre></div>
