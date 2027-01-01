@@ -19,7 +19,6 @@ priv fn net(e: std.sys.IoError, what: str) -> Failed {
     Failed { why: "$what: ${e.path} (${e.kind.message()})" }
 }
 
-/// The datagram waiting on `fd` into `buf`, if there is one.
 priv fn next_datagram(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> bool needs { std.sys.Net } fails { Failed } {
     buf.clear()
     std.sys.Net.recv_from(fd, mut buf, 2048) catch {
@@ -31,7 +30,6 @@ priv fn next_datagram(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> bool needs { s
     true
 }
 
-/// The first line of standard input, or `.None` at the end of it.
 priv fn read_line() -> Option<str> needs { std.sys.Stdio } fails { Failed } {
     let text = std.bytes.Bytes.new()
     loop {

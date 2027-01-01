@@ -17,7 +17,6 @@ test "--config leads the command line and takes a file" {
     let (nothing, empty) = split_config(words([]))?
     assert nothing.is_none() && empty.is_empty()
     assert (try split_config(words(["--config"]))).is_err()
-    // Only at the front: anywhere else it is a word like any other.
     let (late, kept) = split_config(words(["config", "--config", "x"]))?
     assert late.is_none() && kept.len() == 3
 }
@@ -54,7 +53,6 @@ priv fn why_not<T>(r: Result<T, Failed>) -> str {
     }
 }
 
-/// Why `share` refuses these words, or nothing if it does not.
 priv fn share_why(l: config.Loaded, named: Vec<str>) -> str {
     try {
         let _ = shared_with(l, named)?
@@ -74,9 +72,7 @@ test "share with no words uses every computer in the file, in the order written"
 test "share with an edge and an address is that one computer, instead of the file" {
     let l = peers_at([("10.0.0.2", .Left), ("10.0.0.3", .Right)])
     assert shared_with(l, words(["bottom", "10.0.0.9"]))? == [config.Peer { address: ip("10.0.0.9"), edge: .Bottom }]
-    // Without a file it works too.
     assert shared_with(config.Loaded { wanted: "/c.toml" }, words(["top", "10.0.0.9"]))?.len() == 1
-    // One word, or three, is neither.
     assert share_why(l, words(["left"])).starts_with("usage:")
     assert share_why(l, words(["left", "10.0.0.2", "10.0.0.3"])).starts_with("usage:")
     assert share_why(l, words(["middle", "10.0.0.9"])) == "unknown edge: middle"
@@ -104,7 +100,6 @@ test "after pairing, the advice fits how the computer was named" {
     assert paired(one, ip("10.0.0.2")) == "paired with 10.0.0.2: run \"hyprvein share\" on both computers"
     assert paired(one, ip("10.0.0.3")) == "paired with 10.0.0.3: run \"hyprvein share EDGE 10.0.0.3\" on both computers"
     assert paired([], ip("10.0.0.3")).contains("hyprvein share EDGE 10.0.0.3")
-    // Any of several, not only the first.
     let several = peers_at([("10.0.0.2", .Left), ("10.0.0.3", .Right), ("10.0.0.4", .Top)]).settings.peers
     assert paired(several, ip("10.0.0.4")) == "paired with 10.0.0.4: run \"hyprvein share\" on both computers"
     assert paired(several, ip("10.0.0.3")).contains("\"hyprvein share\"")
@@ -116,7 +111,6 @@ priv fn write_file(path: str, text: str) needs { std.sys.Fs } {
     std.sys.Fs.write(path, std.bytes.of_str(text)) ?? ()
 }
 
-/// `resolve` with these as the environment: the settings, the warnings, and why it fails, if it does.
 priv fn resolving(vars: [(str, str)], file: Option<str>, named: Vec<str>) -> (config.Settings, Vec<str>, str) needs { std.sys.Fs } {
     let env = std.sys.EnvMap.from(vars) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(move env) } {
@@ -136,10 +130,8 @@ test "what share runs with is the file, its computers replaced by the ones named
         write_file(f, "[[peers]]\naddress = \"10.0.0.2\"\nedge = \"left\"\n[network]\nport = 5000\n[performance]\nspin = false\n")
         let (plain, _, _) = resolving([], .Some(f.clone()), words([]))
         assert plain.peers == [config.Peer { address: ip("10.0.0.2"), edge: .Left }] && plain.port == 5000 && !plain.spin && !plain.stats
-        // The words turn spin and stats on, wherever they stand, and leave the rest of the file alone.
         let (fast, _, _) = resolving([], .Some(f.clone()), words(["stats", "spin"]))
         assert fast.spin && fast.stats && fast.peers == plain.peers && fast.port == 5000
-        // A computer named on the command line takes the place of the file's.
         let (named, _, _) = resolving([], .Some(f.clone()), words(["spin", "top", "10.0.0.9"]))
         assert named.peers == [config.Peer { address: ip("10.0.0.9"), edge: .Top }] && named.spin && named.port == 5000
     }
@@ -160,7 +152,6 @@ test "what share runs with has the errors that hyprvein config has, and the warn
         assert alone.contains("no computer to share with") && alone.contains(f)
         let (_, _, edge) = resolving([], .Some(f.clone()), words(["middle", "10.0.0.2"]))
         assert edge == "unknown edge: middle (use left, right, top or bottom)"
-        // A directory where the first file should be cannot be read: skipped, with a warning.
         let bad = t.join("a/hyprvein/config.toml")?
         std.sys.Fs.make_dir_all(bad)?
         let good = t.join("b/hyprvein/config.toml")?
@@ -168,7 +159,6 @@ test "what share runs with has the errors that hyprvein config has, and the warn
         let (cfg, warnings, fine) = resolving([("XDG_CONFIG_HOME", t.join("a")?), ("XDG_CONFIG_DIRS", t.join("b")?)], .None, words([]))
         assert fine == "" && cfg.peers.len() == 1
         assert warnings.len() == 1 && warnings[0].starts_with("ignoring $bad: cannot be read")
-        // With no other file there is nobody to share with, and the warning is what explains it.
         let (_, skipped, nobody) = resolving([("XDG_CONFIG_HOME", t.join("a")?), ("XDG_CONFIG_DIRS", t.join("none")?)], .None, words([]))
         assert nobody.contains("no computer to share with") && skipped.len() == 1 && skipped[0].starts_with("ignoring $bad: cannot be read")
     }
@@ -182,7 +172,6 @@ test "what share runs with comes from the first file in the XDG order, whichever
         write_file(t.join("etc/hyprvein/config.toml")?, "[network]\nport = 6000\n[[peers]]\naddress = \"10.0.0.2\"\nedge = \"left\"\n")
         let (first, _, _) = resolving(vars, .None, words([]))
         assert first.port == 6000
-        // A file that appears earlier replaces it whole.
         write_file(t.join("home/hyprvein/config.toml")?, "[[peers]]\naddress = \"10.0.0.3\"\nedge = \"right\"\n")
         let (second, _, _) = resolving(vars, .None, words([]))
         assert second.port == 4343 && second.peers == [config.Peer { address: ip("10.0.0.3"), edge: .Right }]

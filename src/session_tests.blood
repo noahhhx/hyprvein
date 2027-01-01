@@ -14,8 +14,6 @@ pub shareable extern service Wire {
     fn raise(sig: i32) -> i32 = "raise"
 }
 
-/// A request the fake compositor got: what it was sent to, the opcode, its words and how many
-/// descriptors came with it.
 @derive(Eq, Show)
 priv struct Req {
     to: str
@@ -32,7 +30,6 @@ priv const GLOBALS: [(u32, str, u32); 5] = [
 priv struct Fake {
     fd: i32
     page: u64
-    /// Interface of each object the client made, by id.
     kinds: Vec<str> = ["", "wl_display"]
     log: Vec<Req> = []
     keymap: i32
@@ -41,7 +38,6 @@ priv struct Fake {
     serial: u32 = 0
 }
 
-/// Send `msg` with `fd`, if any, beside it.
 priv fn Fake.send(f: Fake, msg: std.bytes.Bytes, fd: i32) needs { Wire } {
     if fd < 0 {
         let _ = Wire.send(f.fd, msg, 0x4000) ?? 0
@@ -65,7 +61,6 @@ priv fn Fake.event(f: Fake, id: u32, opcode: u32, args: [u32], fd: i32) needs { 
     f.send(msg, fd)
 }
 
-/// Answer one request as Hyprland would.
 priv fn Fake.answer(mut f: Fake, id: u32, opcode: u32, data: [u8], fds: u64) needs { Wire } {
     let to = if id.to_u64() < f.kinds.len() { f.kinds[id.to_u64()].clone() } else { "?" }
     let words: Vec<u32> = []
@@ -112,7 +107,6 @@ priv fn Fake.name(mut f: Fake, id: u32, kind: str) {
     f.kinds[id.to_u64()] = kind.clone()
 }
 
-/// Serve one client until it hangs up, and say what it asked for.
 priv fn serve(fd: i32, keymap: i32, keymap_size: u32, eis: i32) -> Vec<Req> needs { Wire } {
     let f = Fake { fd, page: Wire.mmap(0, 65_536, 3, 0x22, -1, 0), keymap, keymap_size, eis }
     let rx = std.bytes.Bytes.zeroed(65_536)
@@ -146,7 +140,6 @@ priv fn serve(fd: i32, keymap: i32, keymap_size: u32, eis: i32) -> Vec<Req> need
 
 priv fn reqs(log: Vec<Req>, to: str) -> Vec<Req> { log.filter { r => r.to == to } }
 
-/// An EIS server message.
 priv fn eis(mut b: std.bytes.Bytes, id: u64, opcode: u32, words: [u32]) {
     b.push_u64_le(id)
     b.push_u32_le((16 + 4 * words.len()).to_u32())
@@ -174,7 +167,6 @@ priv const PTR: u64 = 0xff00_0000_0000_0004
 priv const DEV2: u64 = 0xff00_0000_0000_0005
 priv const PTR2: u64 = 0xff00_0000_0000_0006
 
-/// Wait for the next event, skipping none.
 priv fn next_event(mut s: Session) -> Event needs { Os, std.sys.Clock, std.sys.Stdio } {
     let ev = Event {}
     for _ in 0..50 {
@@ -207,7 +199,6 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             let s = provide { std.sys.Env.Fixed(move env) } { open(2) } ?? Session.new(2)
             let _ = Wire.close(client)
 
-            // EIS: connection, a seat, and a pointer device over two monitors.
             let b = std.bytes.Bytes.new()
             eis(mut b, 0, 2, [1, CONN.to_u32(), (CONN >> 32).to_u32(), 1])
             eis_new(mut b, CONN, 1, SEAT, 1)
@@ -224,7 +215,6 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             let ready = next_event(mut s)
             assert ready == Event { kind: READY, code: 960, x: 3200.0, y: 120.0, recv_us: ready.recv_us, edge: 1 }
 
-            // Arming makes the fake compositor cross at once.
             s.arm(2)
             let origin = next_event(mut s)
             assert origin.kind == ORIGIN && origin.code == 9 && origin.x == 3000.0 && origin.y == 700.0 && origin.edge == 1
@@ -238,7 +228,6 @@ test "a session opens against a compositor, captures through EI, injects, and cl
             let moved = next_event(mut s)
             assert moved.kind == MOTION && moved.x == 3.0 && moved.y == -1.0 && moved.sent_us == 4242
 
-            // A motion in and a motion out, on the steady path: nothing allocated or copied.
             let again = std.bytes.Bytes.new()
             eis(mut again, PTR, 1, [0x3f80_0000, 0])
             eis(mut again, DEV, 11, [4, 4343, 0])
@@ -346,7 +335,6 @@ test "a full socket keeps the requests, and they go out whole and in order as it
         s.pointer = 5
         for i in 0..2000 { s.move_by(i.to_i32(), 0) }
         let queued = s.tx.len()
-        // It takes what fits, if anything, and keeps the rest.
         assert s.flush() == -1 && !s.tx.is_empty()
         let got = std.bytes.Bytes.new()
         let chunk = std.bytes.Bytes.zeroed(5000)
@@ -358,7 +346,6 @@ test "a full socket keeps the requests, and they go out whole and in order as it
             if n <= 0 && flushed == 0 && got.len() < filled + queued { break }
         }
         assert flushed == 0 && s.tx.is_empty() && got.len() == filled + queued
-        // Every motion arrived once, in order, with its frame after it.
         let b = got.view_of()
         let ok = true
         for i in 0..2000 {
@@ -397,7 +384,6 @@ test "events cut across reads wait for their rest, on both sockets" {
         assert s.wait(20, false) == HAS_INPUT
         assert s.next(mut out) && out.kind == LEAVE && !s.next(mut out)
 
-        // EI's greeting in two pieces is answered once whole.
         let hello = std.bytes.Bytes.new()
         eis(mut hello, 0, 0, [1])
         let _ = Wire.send(ei[1], hello.view_of()[0..7], 0)?
@@ -450,7 +436,6 @@ priv fn queued(mut s: Session) -> Vec<str> {
     out
 }
 
-/// A session for the left, right and top edges whose barriers are known, as after the pointer device.
 priv fn placed() -> Session {
     let s = Session.new(0b0111)
     s.capture = 3
@@ -464,7 +449,6 @@ priv fn placed() -> Session {
 test "the first edge armed enables, the last one let go disables, and the rest only swap barriers" {
     provide { std.sys.Host, Os } {
         let s = placed()
-        // Nothing armed yet, so nothing to say.
         s.arm(0)
         assert queued(mut s).is_empty()
         s.arm(0b010)
@@ -484,7 +468,6 @@ test "the first edge armed enables, the last one let go disables, and the rest o
         assert queued(mut s) == ["clear", "disable"]
         s.arm(0)
         assert queued(mut s).is_empty()
-        // Armed again, it starts from none, so it enables.
         s.arm(0b001)
         assert queued(mut s) == ["clear", "add 1", "enable"]
     }
@@ -505,7 +488,6 @@ test "a crossing through a barrier that is not ours is released where it happene
         hyprvein.wayland.request(mut ev, 2, hyprvein.wayland.CAPTURE_ACTIVATED, [9, 10, 20, 2])
         let _ = Wire.send(wl[1], ev, 0)?
         assert s.wait(20, false) == HAS_INPUT
-        // Only the activation through our barrier is for us.
         let out = Event {}
         assert s.next(mut out) && out.kind == ORIGIN && out.code == 9 && out.edge == 1 && !s.next(mut out)
         assert s.flush() == 0
@@ -522,7 +504,6 @@ test "a crossing through a barrier that is not ours is released where it happene
 
 priv fn addr(text: str) -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.parse(text) ?? std.sys.Ipv4Addr.UNSPECIFIED }
 
-/// A socket as the peer at `from` would have it: bound to the port, and sending to this computer.
 priv fn peer_socket(from: str, port: u16) -> i32 needs { Os } {
     let fd = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) ?? -1
     let _ = std.os.Libc.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, std.os.SockOpt { value: 1 }, 4) ?? 0
@@ -552,13 +533,11 @@ test "peers share one port and each hears only its own, and nobody else can take
         assert a.recv(mut buf) == 0
         assert b.recv(mut buf) == 1 && buf[0] == 'b'
         assert b.recv(mut buf) == 0
-        // The ports of a computer that is not listed are not ours to hear.
         let from_c = peer_socket("127.0.0.4", port)
         let _ = std.os.Libc.write(from_c, b"c") ?? 0
         assert a.recv(mut buf) == 0 && b.recv(mut buf) == 0
 
         share_port(s.udps, false)
-        // A second hyprvein, or `hyprvein pair`, finds the port taken.
         let second = Session.new(0)
         assert second.connect(addr("127.0.0.5"), port, 0) == .Refused
         let pairing = std.sys.Net.socket(.V4, .Datagram)?
@@ -567,7 +546,6 @@ test "peers share one port and each hears only its own, and nobody else can take
         std.sys.Net.close_quiet(move pairing)
         for fd in [from_a, from_b, from_c] { close_fd(fd) }
 
-        // Once we close, the port is free again.
         s.close()
         let again = Session.new(0)
         assert again.connect(addr("127.0.0.2"), port, 0) is .Socket(_)
@@ -575,7 +553,6 @@ test "peers share one port and each hears only its own, and nobody else can take
     }
 }
 
-/// A socket to a peer, and the peer's end of it.
 pub fn udp_pair() -> (Udp, Udp) needs { Wire } {
     let fds: [i32; 2] = [-1; 2]
     let _ = Wire.socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, mut fds) ?? -1
@@ -588,13 +565,11 @@ test "a peer's socket can be let go while the others go on, and marked again" {
         let s = Session.new(0)
         let (.Socket(a), .Socket(b), .Socket(c)) = (s.connect(addr("127.0.0.2"), port, 46), s.connect(addr("127.0.0.3"), port, 46), s.connect(addr("127.0.0.4"), port, 0)) else { assert false }
         assert s.sockets() == 3 && a.dscp() == 46 && b.dscp() == 46 && c.dscp() == 0
-        // A new value reaches a socket that is open already, and only that one.
         a.mark(10)
         c.mark(63)
         assert a.dscp() == 10 && b.dscp() == 46 && c.dscp() == 63
         s.disconnect(b)
         assert s.udps == [a.fd, c.fd]
-        // The rest still hear their own peer, and the address of the one let go can be taken again.
         share_port(s.udps, true)
         let from_a = peer_socket("127.0.0.2", port)
         let _ = std.os.Libc.write(from_a, b"a") ?? 0
@@ -603,7 +578,6 @@ test "a peer's socket can be let go while the others go on, and marked again" {
         share_port(s.udps, false)
         let .Socket(again) = s.connect(addr("127.0.0.3"), port, 0) else { assert false }
         assert s.udps.len() == 3
-        // The port is ours until the last one goes.
         s.disconnect(a)
         s.disconnect(c)
         assert again.recv(mut buf) == 0

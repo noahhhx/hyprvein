@@ -10,7 +10,6 @@ priv fn ip(s: str) -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.parse(s) ?? std.sys.Ip
 
 priv fn peer() -> Peer { Peer { address: ip("192.168.1.20"), edge: .Right } }
 
-/// What is wrong with `text`, or nothing if it is fine.
 priv fn why(text: str) -> str {
     match try parse(text) {
         .Err(p) => p.why.clone()
@@ -153,7 +152,6 @@ test "a peer needs an address and an edge, both well formed" {
     for e in all { assert why("[[peers]]\naddress = \"1.2.3.4\"\nedge = \"$e\"\n") == "" }
 }
 
-/// A file with a `[[peers]]` for each of these addresses and edges.
 priv fn file_of(entries: [(str, str)]) -> str {
     let out = ""
     for (address, edge) in entries { out.push("[[peers]]\naddress = \"$address\"\nedge = \"$edge\"\n\n") }
@@ -239,7 +237,6 @@ test "the shipped example is the defaults plus its peer" {
     }
 }
 
-/// The dotted name of every table and setting in `v`.
 priv fn names(v: toml.Value, path: str, mut out: Vec<str>) {
     if v is .Array(items) {
         for i in 0..items.len() { names(items[i].clone(), "$path[$i]", mut out) }
@@ -278,18 +275,14 @@ priv fn etc() -> str { "/etc/xdg/hyprvein/config.toml" }
 
 test "the files to try follow the XDG rules" {
     let home: Option<str> = .Some("/home/me")
-    // Unset, empty, or relative means the default.
     assert paths(.None, home, .None) == [user(), etc()]
     assert paths(.Some(""), home, .Some("")) == [user(), etc()]
     assert paths(.Some("relative/dir"), home, .Some("also/relative")) == [user()]
-    // A set, absolute XDG_CONFIG_HOME replaces $HOME/.config and ignores HOME.
     assert paths(.Some("/xdg"), home, .None) == ["/xdg/hyprvein/config.toml", etc()]
     assert paths(.Some("/xdg"), .None, .None) == ["/xdg/hyprvein/config.toml", etc()]
-    // Each directory of XDG_CONFIG_DIRS in order; blank and relative entries are skipped.
     assert paths(.None, home, .Some("/a:/b/c")) == [user(), "/a/hyprvein/config.toml", "/b/c/hyprvein/config.toml"]
     assert paths(.None, home, .Some(":/a::rel:/b:")) == [user(), "/a/hyprvein/config.toml", "/b/hyprvein/config.toml"]
     assert paths(.Some("/x"), home, .Some("/a")) == ["/x/hyprvein/config.toml", "/a/hyprvein/config.toml"]
-    // No HOME and no XDG_CONFIG_HOME: only the system directories.
     assert paths(.None, .None, .None) == [etc()]
     assert paths(.None, .Some(""), .None) == [etc()]
     assert paths(.None, .Some("rel"), .None) == [etc()]
@@ -308,7 +301,6 @@ test "the first file there is used whole, without merging" {
         let found = find([t.join("none/hyprvein/config.toml")?, std.path.join(a, "config.toml"), std.path.join(b, "config.toml")])?
         assert found.path == Option.Some(std.path.join(a, "config.toml"))
         assert found.settings.port == 5000
-        // Nothing from the later file shows through.
         assert found.settings.dscp == 46 && found.settings.peers.is_empty()
         assert found.warnings.is_empty()
     }
@@ -319,7 +311,6 @@ test "no file at all means the defaults, and says where one would go" {
         let t = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move t)
         let one = t.join("one/hyprvein/config.toml")?
-        // A parent that is a file is just as absent.
         write(t.join("file")?, "x")
         let found = find([one.clone(), std.path.join(t.join("file")?, "hyprvein/config.toml")])?
         assert found.path.is_none() && found.wanted == one
@@ -333,7 +324,6 @@ test "a file that cannot be read is skipped with a warning, and the next one is 
     provide { std.sys.Host } {
         let t = std.test.TempDir.new()?
         defer std.test.TempDir.close_quiet(move t)
-        // A directory where the file should be cannot be read.
         let bad = t.join("a/hyprvein/config.toml")?
         std.sys.Fs.make_dir_all(bad)?
         let good = t.join("b/hyprvein/config.toml")?
@@ -364,7 +354,6 @@ test "a file that reads but is wrong is an error naming the file, never skipped"
         assert e == "$bad: unknown setting network.prot"
         write(bad, "[network\n")
         assert (try find(both(bad, good))).is_err()
-        // Bytes that are not text are wrong, not unreadable.
         std.sys.Fs.write(bad, [0xffu8, 0xfe])?
         let r2 = try find(both(bad, good))
         assert r2.is_err()
@@ -386,7 +375,6 @@ test "a named file must be there, readable and valid" {
             .Ok(_) => ""
         }
         assert e == "$f: log.stats must be true or false, not 5"
-        // A directory cannot be read as a file.
         let dir = t.join("dir")?
         std.sys.Fs.make_dir_all(dir)?
         assert (try read(dir)).is_err()

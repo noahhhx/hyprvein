@@ -7,7 +7,6 @@
 /// `/nix/store` change no modification time we could trust.
 namespace hyprvein
 
-/// What a look found: the settings to run with, or why there are none.
 @derive(Eq)
 pub enum Found {
     Settings(config.Settings)
@@ -22,14 +21,12 @@ pub struct Look {
     warnings: Vec<str>
 }
 
-/// What to do about a look.
 @derive(Eq)
 pub enum Step {
     /// Nothing: it is not settled, nothing changed, or this was said already.
     Quiet
     /// Say why the old settings stay.
     Tell(str)
-    /// Run with these instead.
     Change(config.Settings)
 }
 
@@ -39,7 +36,6 @@ pub struct Seen {
     fresh: Vec<str>
 }
 
-/// Something said about a look, so that it is not said again.
 @derive(Eq)
 priv struct Told {
     look: Look
@@ -94,5 +90,4 @@ priv fn Settle.tell(mut s: Settle, why: str) -> bool {
 /// about this look last time, so a change that keeps failing is said once and retried in silence.
 pub fn Settle.refused(mut s: Settle, why: str) -> bool { s.tell(why) }
 
-/// The change was made.
 pub fn Settle.applied(mut s: Settle) { s.told = .None }

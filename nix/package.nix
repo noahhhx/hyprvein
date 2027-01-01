@@ -11,7 +11,6 @@
 
 let
   blood = callPackage ./blood.nix { };
-  # The one version source is the `version` field in package.blood.
   version = builtins.head (
     builtins.match ''.*[[:space:]]version:[[:space:]]*"([^"]+)".*'' (builtins.readFile ../package.blood)
   );

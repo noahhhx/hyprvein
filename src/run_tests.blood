@@ -22,25 +22,20 @@ test "sharing with a computer we never paired with fails and says how to pair" {
         defer std.test.TempDir.close_quiet(move t)
         let d = t.join("state")?
         keys.ensure_dir(d)?
-        // No key, no peers.
         let first = reason(try open_channel(d, ip("10.0.0.2")))
         assert first.contains("not paired with 10.0.0.2") && first.contains("hyprvein pair 10.0.0.2")
-        // Paired with someone else is not paired with this one.
         let secret = keys.private_key_or_new(d)?
         keys.save_peer(d, ip("10.0.0.3"), key_b())?
         let second = reason(try open_channel(d, ip("10.0.0.2")))
         assert second.contains("not paired with 10.0.0.2")
-        // The paired one gets a channel to the key it proved, as the role its key says.
         keys.save_peer(d, ip("10.0.0.2"), key_b())?
         let c = open_channel(d, ip("10.0.0.2"))?
         assert c.peer == key_b() && c.s == secret
-        // A damaged file is its own error, not "not paired".
         std.sys.Fs.write(std.path.join(d, "peers"), std.bytes.of_str("junk\n"))?
         assert reason(try open_channel(d, ip("10.0.0.2"))).contains("peers")
     }
 }
 
-/// Let go, as `chmod` would, on a real directory.
 priv fn chmod(mode: str, path: str) needs { std.sys.Process } {
     let c = std.sys.command("chmod")
     c.args.push(mode.clone())
@@ -62,10 +57,8 @@ test "sharing makes the state directory private, and refuses one others can chan
     }
 }
 
-/// A computer on a socket nobody reads; only its channel and local state matter.
 priv fn link(edge: Edge, peer: str) -> Link { Link { edge, peer: peer.clone(), chan: Channel.new([1; 32], key_b()) } }
 
-/// A node sharing with these computers, on sockets nobody reads.
 priv fn idle_with(move links: Vec<Link>) -> Node {
     Node {
         s: native.Session.new(native.EDGES), links
@@ -74,23 +67,18 @@ priv fn idle_with(move links: Vec<Link>) -> Node {
     }
 }
 
-/// Hyprland has placed the barrier of `edge`.
 priv fn place(mut n: Node, edge: Edge, span: Span) { n.spans[edge.code().to_u64()] = .Some(span) }
 
-/// A node sharing with 10.0.0.2 through the right edge.
 priv fn idle() -> Node { idle_with([link(.Right, "10.0.0.2")]) }
 
-/// A node sharing with 10.0.0.2 through the left edge, and 10.0.0.3 through the right.
 priv fn pair_of() -> Node { idle_with([link(.Left, "10.0.0.2"), link(.Right, "10.0.0.3")]) }
 
 test "a flood of datagrams is handled a burst at a time" {
     provide { native.Os, std.sys.Clock.Fixed, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
         let n = idle()
         let (buf, plain, reply) = ([0u8; 1097], std.bytes.Bytes.new(), std.bytes.Bytes.new())
-        // Every `recv` finds another datagram of junk, forever.
         let handled = drain(mut n, 0, mut buf, mut plain, mut reply) { _ => 5 }?
         assert handled == 64
-        // A quiet socket is read until it says so.
         let quiet = drain(mut n, 0, mut buf, mut plain, mut reply) { _ => 0 }?
         assert quiet == 0
     }
@@ -100,7 +88,6 @@ priv fn advance_us(us: u64) needs { std.sys.Clock.TestControl } {
     std.sys.Clock.Test.advance(std.time.Duration { ns: (us * 1000).to_i64() })
 }
 
-/// A node that is sending a crossing, with nothing pending, as of `now`.
 priv fn crossing(cfg: config.Settings, now: u64) -> Node {
     let n = idle()
     n.cfg = cfg.clone()
@@ -123,7 +110,6 @@ test "a crossing ends when the peer has been silent for the configured return ti
             tick(mut n)?
             assert !n.tx.active == ended
         }
-        // The same node with the same silence, a little longer, goes home under the default.
         let n = crossing(config.Settings {}, native.now_us())
         advance_us(499_000)
         tick(mut n)?
@@ -229,7 +215,6 @@ test "crossings are announced unless the settings say not to" {
     }
 }
 
-/// Both computers of `pair_of` ready and heard just now.
 priv fn live(cfg: config.Settings) -> Node needs { std.sys.Clock } {
     let n = pair_of()
     n.cfg = cfg.clone()
@@ -251,13 +236,11 @@ test "each computer's edge is armed once it is heard, and one going quiet leaves
         tick(mut n)?
         assert n.s.armed() == 0b11
         assert said() == "connected to 10.0.0.2\nconnected to 10.0.0.3\n"
-        // Only the right one is heard from.
         advance_us(2_500_000)
         n.links[1].heard = native.now_us()
         tick(mut n)?
         assert n.s.armed() == 0b10
         assert said().contains("waiting for 10.0.0.2\n") && !said().contains("waiting for 10.0.0.3")
-        // And back.
         n.links[0].heard = native.now_us()
         tick(mut n)?
         assert n.s.armed() == 0b11 && said().ends_with("connected to 10.0.0.2\n")
@@ -279,7 +262,6 @@ test "a computer going quiet during a capture is said at once, and its edge goes
         advance_us(10_000_000)
         let n = live(config.Settings { offline_us: 2_000_000 })
         tick(mut n)?
-        // Our mouse is on the left computer while the right one goes quiet.
         n.captured = true
         n.tx.start(1, 0)
         n.to = 0
@@ -317,7 +299,6 @@ test "while a computer's mouse is here only its edge is armed" {
     }
 }
 
-/// An `ORIGIN` on `edge`, at `x`, `y`.
 priv fn origin(edge: Edge, id: u32, x: f64, y: f64) -> native.Event { native.Event { kind: native.ORIGIN, code: id, x, y, edge: edge.code() } }
 
 test "a crossing goes out to the computer on the edge that was crossed, and lands by that edge's screen" {
@@ -350,7 +331,6 @@ test "pushing through another edge while a computer's mouse is here leaves its c
         n.links[1].fed = native.now_us()
         on_local(mut n, origin(.Left, 3, 0.0, 100.0))?
         assert n.links[1].rx.active && !n.tx.active && !n.captured
-        // Through the driver's own edge it goes back.
         on_local(mut n, origin(.Right, 4, 1920.0, 100.0))?
         assert !n.links[1].rx.active && !n.tx.active && !n.captured
         assert said() == "handed back to 10.0.0.3\n"
@@ -370,13 +350,11 @@ test "the barrier of an edge nobody shares through is remembered, but never arme
         }
         tick(mut n)?
         assert n.s.armed() == 0b0010
-        // A crossing that is somehow reported through one is let go, not taken.
         on_local(mut n, origin(.Top, 7, 100.0, 0.0))?
         assert !n.captured && !n.tx.active
     }
 }
 
-/// `head` as a packet that authenticated.
 priv fn packet(head: wire.Head) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     wire.encode(head, [], mut out)
@@ -419,7 +397,6 @@ test "a goodbye ends the crossing from that computer and no other" {
     }
 }
 
-/// Give link `i` a session and a socket whose other end is returned, so a test hears what it is sent.
 priv fn wire_up(mut n: Node, i: u64) -> native.Udp needs { native.Wire } {
     let (ours, theirs) = native.udp_pair()
     n.links[i].udp = ours
@@ -427,7 +404,6 @@ priv fn wire_up(mut n: Node, i: u64) -> native.Udp needs { native.Wire } {
     theirs
 }
 
-/// The next packet the computer at this end was sent, if there is one.
 priv fn told(end: native.Udp) -> Option<wire.Head> needs { native.Os } {
     let buf = [0u8; 1097]
     let len = end.recv(mut buf).to_u64()
@@ -486,7 +462,6 @@ test "a crossing in takes the mouse back from the computer it was away on, which
 test "silence is measured on the computer the crossing is on" {
     provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
         advance_us(10_000_000)
-        // Our mouse is on computer 0. Whichever is quiet, the other one has just been heard.
         for (quiet, ended) in [(0u64, true), (1, false)] {
             let n = live(config.Settings {})
             n.captured = true

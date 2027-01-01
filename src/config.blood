@@ -9,14 +9,12 @@ namespace hyprvein.config
 /// A file that cannot be used, said in words fit to show.
 pub struct Problem { why: str }
 
-/// The computer to share with, and the screen edge that leads to it.
 @derive(Copy, Eq)
 pub struct Peer {
     address: std.sys.Ipv4Addr
     edge: hyprvein.Edge
 }
 
-/// Whether a run as `hyprvein service` (`service`) must not go on, because `cfg` turns the service off.
 pub fn turned_off(service: bool, cfg: Settings) -> bool { service && !cfg.service }
 
 /// Every setting, as it is when the file says nothing. Timings are in microseconds, as the
@@ -56,7 +54,6 @@ priv fn Table.take(mut t: Table, key: str) -> Option<toml.Value> {
     t.v.get(key)
 }
 
-/// What a value is, for saying what it was instead.
 priv fn describe(v: toml.Value) -> str {
     match v {
         .Str(s) => "\"$s\"",
@@ -73,7 +70,6 @@ priv fn Table.wrong(t: Table, key: str, wanted: str, got: toml.Value) -> Problem
     Problem { why: "${t.name(key)} must be $wanted, not ${describe(got)}" }
 }
 
-/// A whole number from `lo` to `hi`.
 priv fn Table.int(mut t: Table, key: str, lo: i64, hi: i64) -> Option<i64> fails { Problem } {
     let .Some(v) = t.take(key) else { return .None }
     let .Int(n) = v else { fail t.wrong(key, "a whole number", v) }
@@ -93,7 +89,6 @@ priv fn Table.text(mut t: Table, key: str) -> Option<str> fails { Problem } {
     .Some(s.clone())
 }
 
-/// A table inside this one, such as `[network]`.
 priv fn Table.sub(mut t: Table, key: str) -> Option<Table> fails { Problem } {
     let .Some(v) = t.take(key) else { return .None }
     let .Table(_) = v else { fail t.wrong(key, "a table like [${t.name(key)}]", v) }
@@ -149,7 +144,6 @@ priv fn peers_of(mut root: Table, mut known: Vec<str>) -> Vec<Peer> fails { Prob
     peers
 }
 
-/// A value from `lo` to `hi` milliseconds as microseconds, if the file has it.
 priv fn Table.millis(mut t: Table, key: str, lo: i64, hi: i64) -> Option<u64> fails { Problem } {
     match t.int(key, lo, hi)? {
         .Some(n) => .Some(n.to_u64() * 1000),
@@ -222,8 +216,6 @@ pub fn render(s: Settings) -> str {
     out
 }
 
-// Finding the file.
-
 priv const FILE: str = "hyprvein/config.toml"
 
 /// The files to try, first to last, for these values of `$XDG_CONFIG_HOME`, `$HOME` and
@@ -243,14 +235,11 @@ pub fn paths(xdg_home: Option<str>, home: Option<str>, xdg_dirs: Option<str>) ->
     out
 }
 
-/// The files to try in this process.
 pub fn here() -> Vec<str> needs { std.sys.Env } {
     paths(std.sys.Env.var("XDG_CONFIG_HOME"), std.sys.Env.var("HOME"), std.sys.Env.var("XDG_CONFIG_DIRS"))
 }
 
-/// What `find` came upon.
 pub struct Loaded {
-    /// The file the settings came from, if there was one.
     path: Option<str> = .None
     /// The file, or else where one would go.
     wanted: str

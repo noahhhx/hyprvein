@@ -16,7 +16,6 @@ priv fn run(mut a: Pairing, mut b: Pairing, rounds: u64, loss: u64) fails { Abor
     }
 }
 
-/// Whether `p`, as it stands, would abort on `d`; `p` itself is not touched.
 priv fn rejects(p: Pairing, d: [u8]) -> bool {
     let copy = p.clone()
     (try copy.receive(d)).is_err()
@@ -43,11 +42,9 @@ test "just the commit goes out until the other's arrives, then the reveal too" {
     assert second[2..34] == first[2..34]
     assert second[34..66] == key(0x11) && second[66..98] == key(0x22)
     assert !a.done()
-    // Their reveal arrives, and the packet says so.
     b.receive(second)?
     a.receive(packet(b))?
     assert packet(a)[1] == REVEAL | HAVE_YOURS
-    // And theirs says the same, so both have what they need.
     assert a.done()
 }
 
@@ -90,7 +87,6 @@ test "nothing is done until the reveal and the acknowledgement are both in" {
     let a = Pairing.new(key(0x11), key(0x22))
     let b = Pairing.new(key(0x33), key(0x44))
     assert a.code().is_none() && a.peer().is_none() && !a.done()
-    // Only their commitment so far.
     a.receive(packet(b))?
     assert a.code().is_none() && !a.done()
     // They revealed to us, but have not said they hold ours.
@@ -116,7 +112,6 @@ test "a different commitment after the first aborts, even after our reveal is ou
         again.receive(packet(a))?
         assert rejects(a, packet(again))
     }
-    // The first one is still the one we trust.
     run(mut a, mut b, 10, 0)?
     assert a.done()
 }
@@ -135,7 +130,6 @@ test "a reveal that does not hash to the commitment aborts" {
             assert rejects(a, flagged(good, at, bit))
         }
     }
-    // A reveal flag over nothing.
     let empty = good.clone()
     for at in 34..98u64 { empty[at] = 0 }
     assert rejects(a, empty)
@@ -160,10 +154,8 @@ test "our own packets sent back abort" {
 test "a computer in the middle ends up with a different code on each screen" {
     let a = Pairing.new(key(0x11), key(0x22))
     let b = Pairing.new(key(0x33), key(0x44))
-    // It speaks to each as the other, with keys of its own.
     let to_a = Pairing.new(key(0x66), key(0x77))
     let to_b = Pairing.new(key(0x88), key(0x99))
-    // Nobody reveals before hearing a commitment.
     assert packet(a)[1] == 0 && packet(b)[1] == 0 && packet(to_a)[1] == 0
     run(mut a, mut to_a, 10, 0)?
     run(mut b, mut to_b, 10, 0)?
@@ -188,7 +180,6 @@ test "anything that is not a packet is ignored and changes nothing" {
     a.receive([])?
     assert packet(a) == before
     assert !a.done() && a.peer().is_none()
-    // The real one still works afterwards.
     a.receive(good)?
     assert packet(a)[1] & REVEAL != 0
 }
@@ -198,7 +189,6 @@ test "only the code shown on the other screen pairs, with or without the space" 
     assert matches(123456, "123456")
     assert matches(123456, "1 2 3 4 5 6")
     assert matches(123456, "  123 456  ")
-    // Leading zeros are part of the code.
     assert matches(7, "000 007")
     assert matches(7, "000007")
     assert !matches(7, "7")
@@ -206,13 +196,11 @@ test "only the code shown on the other screen pairs, with or without the space" 
     assert matches(0, "000000")
     assert !matches(123456, "123 457")
     assert !matches(123456, "654 321")
-    // An answer to the old question, or no answer at all.
     assert !matches(123456, "")
     assert !matches(123456, " ")
     assert !matches(123456, "y")
     assert !matches(123456, "yes")
     assert !matches(123456, "Y\n")
-    // Too long, or the code with more after it.
     assert !matches(123456, "123 4567")
     assert !matches(123456, "1234560")
     assert !matches(123456, "123456 y")

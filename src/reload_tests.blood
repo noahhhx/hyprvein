@@ -2,7 +2,6 @@ namespace hyprvein
 
 priv const CONF: str = "/home/me/.config/hyprvein/config.toml"
 priv const STATE: str = "/home/me/.local/state/hyprvein"
-/// The computer `idle` shares with, as the config file writes it.
 priv const RIGHT: str = "[[peers]]\naddress = \"10.0.0.2\"\nedge = \"right\"\n"
 priv const ALT_Q: str = "[keys]\nrelease = \"ALT + Q\"\n"
 
@@ -12,7 +11,6 @@ priv fn xdg() -> std.sys.EnvMap {
 
 priv fn said_err() -> str needs { std.sys.Stdio.CaptureControl } { std.sys.Stdio.Capture.stderr_text() ?? "" }
 
-/// Make `n` run with what the files say now, as `share` does at start, and make the reload for it.
 priv fn started(mut n: Node, words: Vec<str>) -> Reload needs { std.sys.Fs, std.sys.Env } {
     let first = resolve(.None, words, false)
     let .Settings(cfg) = first.found.clone() else { assert false }
@@ -20,7 +18,6 @@ priv fn started(mut n: Node, words: Vec<str>) -> Reload needs { std.sys.Fs, std.
     Reload { file: .None, words: words.clone(), place: STATE, settle: Settle.new(first) }
 }
 
-/// `k` looks, each one `LOOK_US` after the one before. Whether any of them changed the settings.
 priv fn looks(mut n: Node, mut r: Reload, k: u64) -> bool needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Clock.TestControl } fails { Failed } {
     let changed = false
     for _ in 0..k {
@@ -30,7 +27,6 @@ priv fn looks(mut n: Node, mut r: Reload, k: u64) -> bool needs { native.Os, std
     changed
 }
 
-/// Whether pressing these keys, then `key`, ends a crossing in this node as it is.
 priv fn ends_at_home(mut n: Node, held: [u32], key: u32) -> bool {
     n.tx.start(1, 0)
     for k in held { let _ = n.tx.press(native.KEY, k, true, 0) }
@@ -59,7 +55,6 @@ test "a hotkey changed in the file takes effect at the next crossing, without a 
         assert looks(mut n, mut r, 1)?
         assert said() == "applied the new settings\n" && said_err() == ""
         assert !ends_at_home(mut n, [CTRL, SUPER], ESCAPE) && ends_at_home(mut n, [ALT], Q)
-        // Nothing more is said while it stays as it is.
         assert !looks(mut n, mut r, 6)? && said() == "applied the new settings\n"
     }
 }
@@ -93,7 +88,6 @@ test "every other setting changes too, and the words on the command line stay" {
         write_file(CONF, "$RIGHT[timeouts]\nresend_ms = 20\nreturn_ms = 300\n[log]\ncrossings = false\n")
         assert looks(mut n, mut r, 2)?
         assert n.cfg.resend_us == 20_000 && n.cfg.return_us == 300_000 && !n.cfg.crossings
-        // The word on the command line is not a thing the file can take back.
         assert n.cfg.stats
         write_file(CONF, "$RIGHT[performance]\nspin = true\n[log]\nstats = false\n")
         assert looks(mut n, mut r, 2)? && n.cfg.spin && n.cfg.stats
@@ -129,7 +123,6 @@ test "the file is not looked at during a crossing, out or in, and a change is ma
             let n = idle()
             let r = started(mut n, words([]))
             cross(mut n, how)
-            // A good change, a mistake and a fix, each left alone for far more than two looks.
             write_file(CONF, "$RIGHT$ALT_Q")
             assert !looks(mut n, mut r, 6)?
             write_file(CONF, "$RIGHT[network]\nprot = 1\n")
@@ -138,7 +131,6 @@ test "the file is not looked at during a crossing, out or in, and a change is ma
             assert !looks(mut n, mut r, 6)?
             assert said() == "" && said_err() == ""
             assert n.cfg.home == chord.DEFAULT
-            // It ends. Only now is the file read, and the change is made.
             uncross(mut n)
             assert looks(mut n, mut r, 2)?
             assert said() == "applied the new settings\n" && said_err() == ""
@@ -176,16 +168,12 @@ test "a broken file keeps the old settings, says why once, and a fix back to the
         write_file(CONF, "$RIGHT$ALT_Q[network]\nprot = 1\n")
         assert !looks(mut n, mut r, 1)? && said_err() == ""
         assert !looks(mut n, mut r, 1)? && said_err() == sorry
-        // Again and again, and it is not said again. The sharing goes on with what it had.
         assert !looks(mut n, mut r, 10)? && said_err() == sorry && said() == ""
         assert ends_at_home(mut n, [ALT], Q)
-        // Put back as it was: nothing to do, and nothing to say.
         write_file(CONF, "$RIGHT$ALT_Q")
         assert !looks(mut n, mut r, 4)? && said_err() == sorry && said() == ""
-        // The same mistake again is said again.
         write_file(CONF, "$RIGHT$ALT_Q[network]\nprot = 1\n")
         assert !looks(mut n, mut r, 4)? && said_err() == "$sorry$sorry"
-        // A different one is said too, and a file that cannot be parsed has its own words.
         write_file(CONF, "$RIGHT$ALT_Q[network\n")
         assert !looks(mut n, mut r, 2)? && said_err().ends_with("keeping the old settings\n") && said_err().len() > "$sorry$sorry".len()
         assert said_err().contains("$CONF: line ")
@@ -211,7 +199,6 @@ test "a file seen half written is not acted on, and the whole one is" {
         write_file(CONF, RIGHT)
         let n = idle()
         let r = started(mut n, words([]))
-        // An editor that truncates the file, then writes it: we look in between.
         write_file(CONF, "")
         assert !looks(mut n, mut r, 1)?
         write_file(CONF, "$RIGHT[keys]\nrel")
@@ -253,7 +240,6 @@ test "a file that appears earlier in the XDG order replaces the one in use" {
         assert ends_at_home(mut n, [CTRL, SUPER], ESCAPE)
         write_file(CONF, "$RIGHT$ALT_Q")
         assert looks(mut n, mut r, 2)? && ends_at_home(mut n, [ALT], Q)
-        // And when it goes, the next one is in use again.
         std.sys.Fs.remove(CONF)?
         assert looks(mut n, mut r, 2)? && ends_at_home(mut n, [CTRL, SUPER], ESCAPE)
     }
@@ -266,7 +252,6 @@ test "a file that cannot be read is warned of when it appears, and not at every 
         write_file("/etc/xdg/hyprvein/config.toml", RIGHT)
         let n = idle()
         let r = started(mut n, words([]))
-        // A directory where the first file should be.
         std.sys.Fs.make_dir_all(CONF)?
         assert !looks(mut n, mut r, 1)? && said_err() == ""
         assert !looks(mut n, mut r, 1)?
@@ -287,7 +272,6 @@ test "the words on the command line still win after a reload" {
         write_file(CONF, "$RIGHT$ALT_Q[performance]\nspin = false\n[log]\nstats = false\n")
         assert looks(mut n, mut r, 2)?
         assert ends_at_home(mut n, [ALT], Q) && n.cfg.spin && n.cfg.stats
-        // A computer named on the command line is the one shared with, whatever the file says.
         write_file(CONF, RIGHT)
         let m = idle_with([link(.Left, "10.0.0.9")])
         let s = started(mut m, words(["left", "10.0.0.9"]))
@@ -312,19 +296,16 @@ test "without a computer in the file or on the command line the old settings sta
     }
 }
 
-/// A node with no links, and no sockets, as `share` has before its first computer.
 priv fn bare() -> Node { Node { s: native.Session.new(native.EDGES), out: std.bytes.Bytes.new(), sealed: std.bytes.Bytes.new() } }
 
 priv fn peer(ip: str, edge: str) -> str { "[[peers]]\naddress = \"$ip\"\nedge = \"$edge\"\n" }
 
-/// Be paired with these computers, in the state directory.
 priv fn pair_with(ips: [str]) needs { std.sys.Fs, std.sys.Random } fails { keys.Problem } {
     keys.ensure_dir(STATE)?
     let _ = keys.private_key_or_new(STATE)?
     for a in ips { keys.save_peer(STATE, ip(a), key_b())? }
 }
 
-/// Share as `share` does at the start: a link and a socket for each computer in the file, on `port`.
 priv fn booted(text: str, port: u16) -> (Node, Reload) needs { native.Os, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.sys.Env } fails { Failed } {
     write_file(CONF, "$text[network]\nport = $port\n")
     let n = bare()
@@ -359,14 +340,11 @@ test "a computer whose edge moved keeps everything but the edge, and the old edg
         std.sys.Stdio.Capture.clear_stdout()
         write_file(CONF, "${peer("127.0.0.2", "top")}[network]\nport = 47330\n")
         assert looks(mut n, mut r, 2)?
-        // The same link, with the same socket: only its edge differs. It has its barrier already.
         assert n.links.len() == 1 && n.links[0].edge == .Top && n.links[0].udp == udp && n.s.sockets() == 1
         assert n.links[0].heard == heard && n.links[0].up && n.links[0].rx.seen == 9 && n.links[0].chan.current.is_some()
         assert span_of(n, 0).is_some() && said() == "applied the new settings\n"
-        // The edge that led to it is let go, and the new one armed, with no new "connected".
         tick(mut n)?
         assert n.s.armed() == 0b0100 && said() == "applied the new settings\n"
-        // It crosses through the new edge and not the old.
         on_local(mut n, origin(.Right, 3, 0.0, 10.0))?
         assert !n.tx.active
         on_local(mut n, origin(.Top, 4, 10.0, 0.0))?
@@ -386,7 +364,6 @@ test "a computer added gets a channel and a socket and is waited for, and the ot
         assert looks(mut n, mut r, 2)?
         assert n.links.len() == 2 && n.s.sockets() == 2 && said() == "waiting for 127.0.0.3\napplied the new settings\n"
         assert n.links[0].udp == udp && n.links[0].heard == heard && n.links[1].udp != udp && n.links[1].edge == .Left && !n.links[1].up
-        // It is armed once it is heard, like any other.
         n.links[1].heard = native.now_us()
         tick(mut n)?
         assert n.s.armed() == 0b0011
@@ -411,7 +388,6 @@ test "a computer removed loses its link and its socket, and its edge is let go" 
         assert gone.dscp() == 0 && kept.dscp() == 46
         tick(mut n)?
         assert n.s.armed() == 0b0001
-        // The socket that was let go leaves the port to the one that is left: nobody else can take it.
         let other = native.Session.new(0)
         assert other.connect(ip("127.0.0.4"), 47_332, 0) == .Refused
         n.s.close()
@@ -430,17 +406,14 @@ test "a new port gives every computer a new socket, and lets the old port go" {
         std.sys.Stdio.Capture.clear_stdout()
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}[network]\nport = 47334\n")
         assert looks(mut n, mut r, 2)?
-        // Two sockets, never more, none of them the old ones; the rest of each link is as it was.
         assert n.links.len() == 2 && n.s.sockets() == 2 && n.links[0].udp != first && n.links[1].udp != second
         assert first.dscp() == 0 && second.dscp() == 0 && n.links[0].udp.dscp() == 46
         assert n.cfg.port == 47_334 && said() == "applied the new settings\n"
-        // Nobody has been heard on the new port, so no edge captures until somebody is.
         tick(mut n)?
         assert n.s.armed() == 0
         n.links[0].heard = native.now_us()
         tick(mut n)?
         assert n.s.armed() == 0b0010
-        // The old port is free, the new one is ours.
         let free = native.Session.new(0)
         assert free.connect(ip("127.0.0.4"), 47_333, 0) is .Socket(_)
         free.close()
@@ -461,7 +434,6 @@ test "the priority mark is set again on the sockets that stay" {
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}[network]\nport = 47335\ndscp = 10\n")
         assert looks(mut n, mut r, 2)?
         assert n.links[0].udp == udp && n.links[0].udp.dscp() == 10 && n.links[1].udp.dscp() == 10 && n.cfg.dscp == 10
-        // And a socket made later has the new one.
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}${peer("127.0.0.4", "top")}[network]\nport = 47335\ndscp = 10\n")
         pair_with(["127.0.0.4"])?
         assert looks(mut n, mut r, 2)? && n.links[2].udp.dscp() == 10
@@ -480,11 +452,9 @@ test "a computer we are not paired with is refused, the old links work on, and i
         assert !looks(mut n, mut r, 2)?
         let refusal = "not paired with 127.0.0.3: run \"hyprvein pair 127.0.0.3\" here and \"hyprvein pair\" with this computer's address on the other\nkeeping the old settings\n"
         assert said_err() == refusal && said() == ""
-        // Nothing changed, in the settings, the links or the sockets.
         assert n.links.len() == 1 && n.links[0].edge == .Right && n.links[0].udp == udp && n.links[0].heard == heard
         assert n.s.sockets() == 1 && n.cfg.peers.len() == 1 && !ends_at_home(mut n, [ALT], Q)
         assert !looks(mut n, mut r, 8)? && said_err() == refusal
-        // Once the cause is gone, the same file is applied, and nothing more is said about it.
         pair_with(["127.0.0.3"])?
         assert looks(mut n, mut r, 1)?
         assert n.links.len() == 2 && n.links[0].edge == .Left && n.links[0].udp == udp && n.s.sockets() == 2
@@ -505,7 +475,6 @@ test "a failed change closes what it opened, and the port stays usable as it was
         assert !looks(mut n, mut r, 2)?
         assert said_err() == "cannot use UDP port 47337 with 127.255.255.255 (is hyprvein already running?)\nkeeping the old settings\n"
         assert n.links.len() == 1 && n.links[0].udp == udp && n.s.sockets() == 1 && said() == ""
-        // A port somebody else holds, for a change of port.
         let other = std.os.Libc.socket(2, 2, 0)?
         let _ = std.os.Libc.bind(other, std.os.sockaddr_in(std.os.htons(47_338), 0), 16)?
         std.sys.Stdio.Capture.clear_stderr()
@@ -513,7 +482,6 @@ test "a failed change closes what it opened, and the port stays usable as it was
         assert !looks(mut n, mut r, 2)?
         assert said_err() == "cannot use UDP port 47338 with 127.0.0.2 (is hyprvein already running?)\nkeeping the old settings\n"
         assert n.links[0].udp == udp && n.s.sockets() == 1 && n.cfg.port == 47337
-        // The port frees up, and the change is made at a later look.
         std.os.close_quiet(std.os.from_raw(other))
         assert looks(mut n, mut r, 1)? && n.cfg.port == 47338 && n.links[0].udp != udp && n.s.sockets() == 1
         n.s.close()

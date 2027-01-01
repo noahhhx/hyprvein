@@ -41,7 +41,6 @@ pub const LOCKS: u32 = 10
 /// Hyprland replaced the keyboard mid-capture: no more keys until the next one.
 pub const KEYS_LOST: u32 = 11
 
-/// Bits of `Session.wait`.
 pub const HAS_INPUT: i32 = 1
 pub const HAS_PACKET: i32 = 2
 /// SIGINT, SIGTERM or SIGHUP arrived, and stays set.
@@ -53,7 +52,6 @@ pub const QUEUE: u64 = 256
 /// only the edges `Session.arm` is given capture.
 pub const EDGES: u32 = 0b1111
 
-/// Captured events waiting for `next`.
 pub struct Queue {
     priv items: Vec<Event>
     priv head: u64 = 0
@@ -83,7 +81,6 @@ pub fn Queue.pop(mut q: Queue, mut out: Event) -> bool {
 
 pub fn Queue.is_empty(q: Queue) -> bool { q.head == q.tail }
 
-/// `struct msghdr`
 @repr(C)
 @derive(Copy)
 pub struct MsgHdr {
@@ -96,7 +93,6 @@ pub struct MsgHdr {
     pub flags: u64 = 0
 }
 
-/// The C library calls std doesn't offer.
 pub extern service Sys {
     fn send(fd: i32, data: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
     fn recv(fd: i32, mut data: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
@@ -163,16 +159,13 @@ priv const PAGE_LEN: u64 = DATA + RX_READ
 priv struct Served {
     edge: u32
     barrier: Option<Barrier> = .None
-    /// Crossing the barrier captures.
     armed: bool = false
 }
 
-/// Our connection to Hyprland, and to the peers once connected.
 pub struct Session {
     priv served: Vec<Served> = []
     priv wl: i32 = -1
     priv tx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(TX_CAP)
-    /// Descriptors to go with the queued requests.
     priv tx_fds: Vec<i32> = []
     priv rx: std.bytes.Bytes = std.bytes.Bytes.zeroed(RX_CAP)
     priv rx_at: u64 = 0
@@ -205,7 +198,6 @@ pub struct Session {
     priv xkb: Option<hyprvein.xkb.State> = .None
     priv mods: [u32; 4] = [0; 4]
     priv sig: i32 = -1
-    /// One socket for each peer, in the order they were connected.
     priv udps: Vec<i32> = []
     priv dead: bool = false
     priv warned: bool = false
@@ -213,7 +205,6 @@ pub struct Session {
     priv logged: i64 = -1
 }
 
-/// Our UDP socket to the peer.
 @derive(Copy, Eq)
 pub struct Udp { priv fd: i32 = -1 }
 
@@ -242,7 +233,6 @@ priv fn close_fd(fd: i32) needs { std.os.Libc } {
     if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) }
 }
 
-/// `struct sockaddr_un` for `path`, `len` bytes long.
 priv fn unix_addr(path: str, len: u64) -> Vec<u8> {
     let a: Vec<u8> = Vec.filled(len, 0)
     a[0] = 1
@@ -297,7 +287,6 @@ priv fn Session.iov(s: Session, len: u64) -> u64 needs { Os } {
     s.page
 }
 
-/// Send the start of the queue with the descriptors for it, through `page`.
 priv fn Session.send_fds(mut s: Session) -> i64 needs { Os } fails { std.os.Errno } {
     let n = std.num.min(s.tx.len(), RX_READ)
     let _ = Sys.copy_out(s.page + DATA, s.tx.view_of(), n)
@@ -703,7 +692,6 @@ priv fn Session.ei_flush(mut s: Session) needs { Os } {
     }
 }
 
-/// Where the barrier goes on the edge of the outermost monitor, and how long it is.
 @derive(Copy, Eq)
 pub struct Barrier {
     pub x1: i32
@@ -744,7 +732,6 @@ pub fn barrier(edge: u32, regions: [hyprvein.ei.Region]) -> Option<Barrier> {
     .Some(Barrier { x1: x1.to_i32(), y1: y1.to_i32(), x2: x2.to_i32(), y2: y2.to_i32(), len: (if edge < 2 { h } else { w }).to_u32() })
 }
 
-/// The edge a barrier id stands for, if it is one of ours.
 priv fn Session.serves(s: Session, id: u32) -> Option<u32> {
     if id == 0 { return .None }
     for e in s.served {
@@ -807,7 +794,6 @@ pub fn no_route(code: i32) -> bool {
     code == std.os.ENETUNREACH || code == std.os.EHOSTUNREACH || code == ENETDOWN || code == std.os.EADDRNOTAVAIL
 }
 
-/// What `Session.connect` made of a peer's address.
 @derive(Copy, Eq)
 pub enum Connected {
     Socket(Udp)
@@ -878,12 +864,10 @@ pub fn Session.disconnect(mut s: Session, u: Udp) needs { Os } {
     close_fd(u.fd)
 }
 
-/// Mark the packets sent from now on with `dscp`, as `connect` does.
 pub fn Udp.mark(u: Udp, dscp: u8) needs { Os } {
     let _ = std.os.Libc.setsockopt(u.fd, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: tos(dscp) }, 4) ?? 0
 }
 
-/// How many peers' sockets are open, which is how many `wait` watches.
 pub fn Session.sockets(s: Session) -> u64 { s.udps.len() }
 
 /// The DSCP its packets carry, or 0 if the socket is closed.
@@ -993,7 +977,6 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
     -1
 }
 
-/// Take the next captured event.
 pub fn Session.next(mut s: Session, mut out: Event) -> bool { s.q.pop(mut out) }
 
 /// Choose which edges capture when crossed: bit `e` of `edges` is the edge with code `e`. Calling it
@@ -1023,7 +1006,6 @@ pub fn Session.arm(mut s: Session, edges: u32) needs { Os } {
     }
 }
 
-/// The edges that capture when crossed, as `arm` takes them.
 pub fn Session.armed(s: Session) -> u32 {
     let edges: u32 = 0
     for e in s.served {

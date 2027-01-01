@@ -9,7 +9,6 @@ priv const SCR: u64 = 0xff00_0000_0000_0013
 priv const KBD_DEV: u64 = 0xff00_0000_0000_0020
 priv const KBD: u64 = 0xff00_0000_0000_0021
 
-/// An argument of a message an EIS server sends.
 priv enum Arg {
     U(u32)
     L(u64)
@@ -17,7 +16,6 @@ priv enum Arg {
     S(str)
 }
 
-/// Append a server message.
 priv fn m(mut b: std.bytes.Bytes, id: u64, opcode: u32, args: [Arg]) {
     let at = b.len()
     b.push_u64_le(id)
@@ -34,7 +32,6 @@ priv fn m(mut b: std.bytes.Bytes, id: u64, opcode: u32, args: [Arg]) {
     b.put_u32_le(at + 8, (b.len() - at).to_u32())
 }
 
-/// A request we sent, as its id, opcode and argument words.
 @derive(Eq)
 priv struct Sent { id: u64, opcode: u32, words: Vec<u32> }
 
@@ -52,7 +49,6 @@ priv fn sent(tx: std.bytes.Bytes) -> Vec<Sent> {
     out
 }
 
-/// The text of a string argument starting at word `at`.
 priv fn string_at(w: Vec<u32>, at: u64) -> str {
     let b = std.bytes.Bytes.new()
     for i in 0..(w[at].to_u64() + 3) / 4 { b.push_u32_le(w[at + 1 + i]) }
@@ -132,7 +128,6 @@ priv fn hello() -> std.bytes.Bytes {
     s
 }
 
-/// A receiver that shook hands and has an emulating pointer device; its output is cleared.
 priv fn crossing(seq: u32) -> Rig {
     let g = Rig {}
     let s = handshake()
@@ -178,7 +173,6 @@ test "a pointer device asks for the barrier, and its frames hand over input stam
     let _ = g.feed(handshake(), 1)
     assert g.feed(pointer(7), 2) == Step.Place(0)
     assert g.r.regions(0) == [Region { x: 0, y: 0, w: 1920, h: 1080 }, Region { x: 1920, y: 0, w: 1280, h: 1024 }]
-    // Dispatch carries on after the barrier.
     let s = std.bytes.Bytes.new()
     m(mut s, PTR, 1, [.F(1.5), .F(-2.0)])
     assert g.feed(s, 3) == Step.More
@@ -295,7 +289,6 @@ test "closing lets go of each device's interfaces, then the device, then disconn
         ids.push(req.id)
     }
     assert ids == [PTR, SCR, BTN, PTR_DEV, KBD, KBD_DEV, CONN]
-    // Closing twice sends nothing more.
     g.tx.clear()
     g.r.close(mut g.tx)
     assert g.tx.is_empty()

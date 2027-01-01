@@ -35,7 +35,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/download" "$work/blood" "$work/src" "$work/home" "$work/pkg"
 
-# Download and verify before extracting anything.
 tarball="blood-$blood_version-linux-x86_64.tar.gz"
 curl -fsSL --retry 3 -o "$work/download/$tarball" \
   "https://github.com/anomalyco/blood/releases/download/v$blood_version/$tarball"
@@ -56,7 +55,6 @@ blood lint
 blood test
 strip --strip-unneeded "$work/hyprvein"
 
-# Let dpkg work out the runtime libraries.
 mkdir "$work/shlibs" && cd "$work/shlibs"
 mkdir debian
 printf 'Source: hyprvein\n\nPackage: hyprvein\nArchitecture: amd64\n' > debian/control

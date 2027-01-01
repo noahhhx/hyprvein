@@ -1,6 +1,5 @@
 namespace hyprvein
 
-/// Deliver `out` to `r`; ack back to `s` unless `lose_ack`.
 priv fn deliver(mut s: Sender, mut r: Receiver, out: std.bytes.Bytes, lose_ack: bool, mut ops: Vec<wire.Input>) {
     let data: [u8] = out.view_of()
     if wire.decode(data) is .Some(head) {
@@ -56,7 +55,6 @@ test "heavy loss still delivers every click once, in order, in place" {
         s.motion(1.0, 0.0)
         if i % 4 == 0 { s.event(native.BUTTON, 272, if i % 8 == 0 { 1 } else { 0 }, 0) }
         s.packet(false, mut out)
-        // Two packets in three vanish, and so do half the acks.
         if i % 3 == 0 { deliver(mut s, mut r, out, i % 2 == 0, mut ops) }
     }
     while s.pending() {
@@ -237,7 +235,6 @@ test "Escape alone, or with only Ctrl or Super, is an ordinary key" {
     }
 }
 
-/// A sender whose way home is `text`.
 priv fn homing(text: str) -> Sender {
     let s = Sender { home: chord.parse(text) ?? chord.DEFAULT }
     s.start(1, 0)
@@ -275,7 +272,6 @@ test "a bare key can be the chord" {
     let s = homing("F12")
     assert !s.press(native.KEY, 1, true, 0)
     assert s.press(native.KEY, 88, true, 1)
-    // Held modifiers don't stop it either.
     s.press(native.KEY, 29, true, 2)
     assert s.press(native.KEY, 88, true, 3)
     // A mouse button that shares the number is not the key.

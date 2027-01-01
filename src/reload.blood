@@ -11,7 +11,6 @@ namespace hyprvein
 /// the same way.
 priv const LOOK_US: u64 = 250_000
 
-/// What `share` needs to look at the settings again.
 pub struct Reload {
     /// `--config FILE`, and the words on the command line, which still win after a reload.
     file: Option<str>
@@ -21,14 +20,12 @@ pub struct Reload {
     /// Running as `hyprvein service`, which stops when the file turns `service` off.
     service: bool = false
     settle: Settle
-    /// When to look next.
     at: u64 = 0
 }
 
 /// Nobody is crossing, either way, and none is about to: no capture is on, so the mouse is ours.
 priv fn calm(n: Node) -> bool { !n.captured && !n.tx.active && here(n).is_none() }
 
-/// The link to the computer at `address`, as written in the config file.
 priv fn link_to(n: Node, address: str) -> Option<u64> {
     for i in 0..n.links.len() {
         if n.links[i].peer == address { return .Some(i) }
@@ -100,7 +97,6 @@ priv fn apply(mut n: Node, new: config.Settings, place: str) needs { native.Os, 
     }
 }
 
-/// Tell that the settings in the file are not in use, and why.
 priv fn keep_old(why: str) needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(why)
     std.sys.Stdio.eprintln("keeping the old settings")

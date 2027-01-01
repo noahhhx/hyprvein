@@ -35,24 +35,19 @@ pub enum Role {
     Responder
 }
 
-/// Keys for one direction each, and the counters that go with them.
 pub struct Session {
     send: [u8; 32]
     recv: [u8; 32]
-    /// The counter of our next packet.
     next: u64 = 0
     /// The highest counter accepted, which only moves after the packet authenticated.
     top: Option<u64> = .None
 }
 
-/// What a received datagram came to.
 @derive(Copy, Eq)
 pub enum Heard {
     /// Dropped: not ours, not authentic, or old.
     Nothing
-    /// The packet is in `plain`.
     Data
-    /// A message 2 is in `reply` for the peer.
     Reply
     /// A new session is ready. Send something at once so the peer can switch to it too.
     Linked
@@ -61,7 +56,6 @@ pub enum Heard {
 }
 
 pub struct Channel {
-    /// Our static private key, and the peer's public key.
     s: [u8; 32]
     peer: [u8; 32]
     role: Role
@@ -75,7 +69,6 @@ pub struct Channel {
     heard: Option<u64> = .None
     /// Fresh random bytes for the next ephemeral key; each is used once.
     spare: Option<[u8; 32]> = .None
-    /// A message 1 was refused and said so.
     refusing: bool = false
     /// The newest clock in an authentic message 1, which only moves after it authenticated.
     newest: Option<u64> = .None
@@ -83,7 +76,6 @@ pub struct Channel {
     stamped: u64 = 0
 }
 
-/// A channel to the peer with public key `peer`, who is the initiator if its key is higher.
 pub fn Channel.new(s: [u8; 32], peer: [u8; 32]) -> Channel {
     let role = if std.bytes.cmp(noise.public(s), peer) == std.Ordering.Less { Role.Initiator } else { Role.Responder }
     Channel { s, peer, role }
@@ -97,7 +89,6 @@ pub fn Channel.stock(mut c: Channel, fresh: [u8; 32]) { c.spare = .Some(fresh) }
 
 priv fn since(now: u64, then: u64) -> u64 { if now > then { now - then } else { 0 } }
 
-/// A counter nobody has used with these keys yet.
 priv fn fresh(s: Session, counter: u64) -> bool {
     if counter == noise.LAST { return false }
     if s.top is .Some(top) { counter > top } else { true }

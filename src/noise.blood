@@ -22,14 +22,12 @@ pub const LAST: u64 = std.u64.MAX
 @derive(Copy)
 pub struct Bad {}
 
-/// The two directions of a finished handshake. `hash` is the handshake hash.
 pub struct Keys {
     pub send: [u8; 32]
     pub recv: [u8; 32]
     pub hash: [u8; 32]
 }
 
-/// A handshake that has sent message 1 and waits for message 2.
 pub struct Initiating {
     sym: Sym
     s: [u8; 32]
@@ -44,7 +42,6 @@ pub struct Sym {
     n: u64
 }
 
-/// The public key for private key `s`.
 pub fn public(s: [u8; 32]) -> [u8; 32] { std.crypto.x25519_public(s) }
 
 priv fn array(d: [u8]) -> [u8; 32] requires d.len() >= 32 {
