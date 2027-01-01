@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [0.0.2] - 2027-01-01
 
 ### Added
 
@@ -26,4 +26,5 @@ First release.
 - Encrypt all shared input, and accept it only from the paired computer. The cryptography has not been audited.
 - Install from a plain x86_64 Linux binary, a .deb for Debian and Ubuntu, or a Nix flake.
 
+[0.0.2]: https://github.com/noahhhx/hyprvein/releases/tag/v0.0.2
 [0.0.1]: https://github.com/noahhhx/hyprvein/releases/tag/v0.0.1
