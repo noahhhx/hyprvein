@@ -538,10 +538,10 @@ priv fn socket_of(u: native.Udp) -> i64 needs { std.os.Libc } {
 test "renewing towards an address that is refused keeps the old socket open" {
     provide { native.Os } {
         let s = native.Session.new(0)
-        let .Socket(old) = s.connect(ip("127.0.0.2"), 47_345, 0) else { assert false }
+        let .Socket(old) = s.connect(ip("127.0.0.2"), 47_346, 0) else { assert false }
         let inode = socket_of(old)
         assert inode > 0
-        let kept = s.renew(old, ip("127.255.255.255"), 47_345, 0)
+        let kept = s.renew(old, ip("127.255.255.255"), 47_346, 0)
         assert kept == old && socket_of(kept) == inode && s.sockets() == 1
         s.close()
     }

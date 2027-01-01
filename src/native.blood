@@ -810,7 +810,6 @@ pub fn no_route(code: i32) -> bool {
 /// What `Session.connect` made of a peer's address.
 @derive(Copy, Eq)
 pub enum Connected {
-    /// A socket to the peer.
     Socket(Udp)
     /// There is no route to the peer yet (no network, or none to that address): wait for it.
     NoRoute
@@ -822,9 +821,6 @@ pub enum Connected {
 /// Forwarding, which Wi-Fi sends from a high-priority queue). Each peer has its own socket, and
 /// connecting it makes the kernel drop packets from anyone else, and keeps a peer that is gone from
 /// filling the send buffer of another.
-///
-/// With no route to the peer yet, the answer is `.NoRoute` and we hold no socket: the peer is
-/// waited for, and `Link` reopens the socket later.
 ///
 /// The sockets share the port, which takes `SO_REUSEADDR` on all of them, but only while one is
 /// being bound. The rest of the time nobody else can take the port while we hold a socket on it, so
