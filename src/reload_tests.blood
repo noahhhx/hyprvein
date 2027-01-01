@@ -562,12 +562,12 @@ test "only the service stops when the file turns it off, and it needs no compute
         advance_us(10_000_000)
         pair_with(["127.0.0.2"])?
         let (n, r) = booted("${peer("127.0.0.2", "right")}[service]\nenabled = true\n", 47_340)?
-        assert n.cfg.service && !stopping(n, r)
+        assert n.cfg.service && !config.turned_off(r.service, n.cfg)
         r.service = true
-        assert !stopping(n, r)
+        assert !config.turned_off(r.service, n.cfg)
         write_file(CONF, "[network]\nport = 47340\n")
         assert looks(mut n, mut r, 2)?
-        assert !n.cfg.service && stopping(n, r)
+        assert !n.cfg.service && config.turned_off(r.service, n.cfg)
         n.s.close()
     }
 }
@@ -580,7 +580,7 @@ test "plain share goes on when the file turns the service off" {
         let (n, r) = booted("${peer("127.0.0.2", "right")}[service]\nenabled = true\n", 47_342)?
         write_file(CONF, "${peer("127.0.0.2", "right")}[network]\nport = 47342\n")
         assert looks(mut n, mut r, 2)?
-        assert !n.cfg.service && !stopping(n, r) && n.links.len() == 1
+        assert !n.cfg.service && !config.turned_off(r.service, n.cfg) && n.links.len() == 1
         n.s.close()
     }
 }
@@ -594,7 +594,7 @@ test "turning the service off stops it, even when the file has a change that wou
         r.service = true
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.7", "left")}[network]\nport = 47345\n")
         assert looks(mut n, mut r, 2)?
-        assert !n.cfg.service && stopping(n, r) && said() == "" && said_err() == ""
+        assert !n.cfg.service && config.turned_off(r.service, n.cfg) && said() == "" && said_err() == ""
         n.s.close()
     }
 }

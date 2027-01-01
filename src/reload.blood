@@ -121,7 +121,7 @@ priv fn look(mut n: Node, mut r: Reload) -> bool needs { native.Os, std.sys.Stdi
             keep_old(why)
             false
         },
-        .Change(new) if r.service && !new.service => {
+        .Change(new) if config.turned_off(r.service, new) => {
             configure(mut n, new)
             r.settle.applied()
             true

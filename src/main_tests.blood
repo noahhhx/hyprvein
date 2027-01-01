@@ -195,13 +195,13 @@ test "a service that is off needs no computers, and one that is on needs them li
         defer std.test.TempDir.close_quiet(move t)
         let f = t.join("c.toml")?
         write_file(f, "")
-        let (off, _, why) = resolving_as_service(f.clone())
+        let (off, _, why) = resolving_as_service(f)
         assert why == "" && !off.service && off.peers.is_empty()
         write_file(f, "[service]\nenabled = true\n")
-        let (_, _, alone) = resolving_as_service(f.clone())
+        let (_, _, alone) = resolving_as_service(f)
         assert alone.contains("no computer to share with")
         write_file(f, "[service]\nenabled = true\n[[peers]]\naddress = \"10.0.0.2\"\nedge = \"left\"\n")
-        let (on, _, fine) = resolving_as_service(f.clone())
+        let (on, _, fine) = resolving_as_service(f)
         assert fine == "" && on.service && on.peers.len() == 1
         write_file(f, "")
         let (_, _, plain) = resolving([], .Some(f.clone()), words([]))

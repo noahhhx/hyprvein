@@ -191,7 +191,7 @@ priv fn resolved(l: config.Loaded, words: Vec<str>) -> config.Settings fails { F
 priv fn resolve(file: Option<str>, words: Vec<str>, service: bool) -> Look needs { std.sys.Fs, std.sys.Env } {
     let l = load(file) catch { Failed { why } => return Look { found: .Wrong(why.clone()), warnings: [] } }
     let found: Found = try {
-        if service && !l.settings.service { Found.Settings(l.settings.clone()) } else { Found.Settings(resolved(l, words)?) }
+        if config.turned_off(service, l.settings) { Found.Settings(l.settings.clone()) } else { Found.Settings(resolved(l, words)?) }
     } catch {
         Failed { why } => Found.Wrong(why.clone()),
         BadEdge { name } => Found.Wrong(unknown_edge(name)),
