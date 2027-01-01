@@ -121,19 +121,25 @@ priv fn peer_of(mut t: Table, mut known: Vec<str>) -> Peer fails { Problem } {
     Peer { address, edge }
 }
 
-/// The `[[peers]]`, of which there can be one for now.
+/// The `[[peers]]`. Each computer has its own address and its own edge, so there are at most four.
 priv fn peers_of(mut root: Table, mut known: Vec<str>) -> Vec<Peer> fails { Problem } {
     let .Some(v) = root.take("peers") else { return [] }
     let .Array(items) = v else { fail root.wrong("peers", "a list of tables, each written [[peers]]", v) }
-    if items.len() > 1 {
-        fail Problem { why: "peers has ${items.len()} entries, but hyprvein shares with one computer for now: keep one [[peers]]" }
-    }
     let peers: Vec<Peer> = []
     for i in 0..items.len() {
         let name = "peers[$i]"
         let .Table(_) = items[i] else { fail Problem { why: "$name must be a table, written [[peers]], not ${describe(items[i].clone())}" } }
-        let t = Table { v: items[i].clone(), path: name }
-        peers.push(peer_of(mut t, mut known)?)
+        let t = Table { v: items[i].clone(), path: name.clone() }
+        let peer = peer_of(mut t, mut known)?
+        for j in 0..peers.len() {
+            if peers[j].address == peer.address {
+                fail Problem { why: "$name.address is ${peer.address.text()}, the same as peers[$j]" }
+            }
+            if peers[j].edge == peer.edge {
+                fail Problem { why: "$name.edge is ${peer.edge.name()}, the same as peers[$j]: each computer needs its own edge" }
+            }
+        }
+        peers.push(peer)
     }
     peers
 }

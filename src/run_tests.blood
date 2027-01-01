@@ -62,24 +62,35 @@ test "sharing makes the state directory private, and refuses one others can chan
     }
 }
 
-/// A node on a socket nobody reads; only its channel and local state matter.
-priv fn idle() -> Node {
+/// A computer on a socket nobody reads; only its channel and local state matter.
+priv fn link(edge: Edge, peer: str) -> Link { Link { edge, peer: peer.clone(), chan: Channel.new([1; 32], key_b()) } }
+
+/// A node sharing with these computers, on sockets nobody reads.
+priv fn idle_with(move links: Vec<Link>) -> Node {
+    let edges: u32 = 0
+    for l in links { edges |= l.edge.bit() }
     Node {
-        s: native.Session.new(2), edge: .Right, chan: Channel.new([1; 32], key_b()), peer: "10.0.0.2"
+        s: native.Session.new(edges), links
         out: std.bytes.Bytes.new()
         sealed: std.bytes.Bytes.new()
     }
 }
+
+/// A node sharing with 10.0.0.2 through the right edge.
+priv fn idle() -> Node { idle_with([link(.Right, "10.0.0.2")]) }
+
+/// A node sharing with 10.0.0.2 through the left edge, and 10.0.0.3 through the right.
+priv fn pair_of() -> Node { idle_with([link(.Left, "10.0.0.2"), link(.Right, "10.0.0.3")]) }
 
 test "a flood of datagrams is handled a burst at a time" {
     provide { native.Os, std.sys.Clock.Fixed, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
         let n = idle()
         let (buf, plain, reply) = ([0u8; 1097], std.bytes.Bytes.new(), std.bytes.Bytes.new())
         // Every `recv` finds another datagram of junk, forever.
-        let handled = drain(mut n, mut buf, mut plain, mut reply) { _ => 5 }?
+        let handled = drain(mut n, 0, mut buf, mut plain, mut reply) { _ => 5 }?
         assert handled == 64
         // A quiet socket is read until it says so.
-        let quiet = drain(mut n, mut buf, mut plain, mut reply) { _ => 0 }?
+        let quiet = drain(mut n, 0, mut buf, mut plain, mut reply) { _ => 0 }?
         assert quiet == 0
     }
 }
@@ -92,12 +103,12 @@ priv fn advance_us(us: u64) needs { std.sys.Clock.TestControl } {
 priv fn crossing(cfg: config.Settings, now: u64) -> Node {
     let n = idle()
     n.cfg = cfg.clone()
-    n.ready = true
+    n.links[0].ready = true
     n.captured = true
-    n.heard = now
+    n.links[0].heard = now
     n.since = now
     n.sent = now
-    n.greeted = now
+    n.links[0].greeted = now
     n.tx.start(1, 0)
     n
 }
@@ -128,12 +139,12 @@ test "a crossing to us ends on the same timeout" {
         for (return_us, ended) in [(250_000u64, true), (500_000, false)] {
             let n = idle()
             n.cfg = config.Settings { return_us }
-            n.rx.start(5)
-            n.fed = native.now_us()
-            n.greeted = native.now_us()
+            n.links[0].rx.start(5)
+            n.links[0].fed = native.now_us()
+            n.links[0].greeted = native.now_us()
             advance_us(400_000)
             tick(mut n)?
-            assert !n.rx.active == ended
+            assert !n.links[0].rx.active == ended
         }
     }
 }
@@ -168,14 +179,14 @@ test "the edge goes offline after the configured silence" {
         for (offline_us, armed) in [(2_000_000u64, false), (3_000_000, true), (10_000_000, true)] {
             let n = idle()
             n.cfg = config.Settings { offline_us }
-            n.ready = true
-            n.heard = native.now_us()
-            n.greeted = native.now_us()
+            n.links[0].ready = true
+            n.links[0].heard = native.now_us()
+            n.links[0].greeted = native.now_us()
             tick(mut n)?
-            assert n.armed
+            assert n.s.armed() == 2
             advance_us(2_500_000)
             tick(mut n)?
-            assert n.armed == armed
+            assert (n.s.armed() == 2) == armed
         }
     }
 }
@@ -214,5 +225,249 @@ test "crossings are announced unless the settings say not to" {
             note(n, "crossed out")?
             assert std.sys.Stdio.Capture.stdout_text()? == want
         }
+    }
+}
+
+/// Both computers of `pair_of` ready and heard just now.
+priv fn live(cfg: config.Settings) -> Node needs { std.sys.Clock } {
+    let n = pair_of()
+    n.cfg = cfg.clone()
+    for i in 0..2 {
+        n.links[i].ready = true
+        n.links[i].heard = native.now_us()
+        n.links[i].greeted = native.now_us()
+    }
+    n
+}
+
+priv fn said() -> str needs { std.sys.Stdio.CaptureControl } { std.sys.Stdio.Capture.stdout_text() ?? "" }
+
+test "each computer's edge is armed once it is heard, and one going quiet leaves the other armed" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        let n = live(config.Settings { offline_us: 2_000_000 })
+        tick(mut n)?
+        assert n.s.armed() == 0b11
+        assert said() == "connected to 10.0.0.2\nconnected to 10.0.0.3\n"
+        // Only the right one is heard from.
+        advance_us(2_500_000)
+        n.links[1].heard = native.now_us()
+        tick(mut n)?
+        assert n.s.armed() == 0b10
+        assert said().contains("waiting for 10.0.0.2\n") && !said().contains("waiting for 10.0.0.3")
+        // And back.
+        n.links[0].heard = native.now_us()
+        tick(mut n)?
+        assert n.s.armed() == 0b11 && said().ends_with("connected to 10.0.0.2\n")
+    }
+}
+
+test "a computer that is not ready yet is not armed" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        let n = live(config.Settings {})
+        n.links[0].ready = false
+        tick(mut n)?
+        assert n.s.armed() == 0b10 && said() == "connected to 10.0.0.3\n"
+    }
+}
+
+test "a computer going quiet during a capture is said at once, and its edge goes when the capture ends" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        let n = live(config.Settings { offline_us: 2_000_000 })
+        tick(mut n)?
+        // Our mouse is on the left computer while the right one goes quiet.
+        n.captured = true
+        n.tx.start(1, 0)
+        n.to = 0
+        n.since = native.now_us()
+        n.sent = native.now_us()
+        advance_us(1_900_000)
+        n.links[0].heard = native.now_us()
+        n.since = native.now_us()
+        n.sent = native.now_us()
+        advance_us(300_000)
+        n.links[0].heard = native.now_us()
+        tick(mut n)?
+        assert said().contains("waiting for 10.0.0.3\n")
+        assert n.s.armed() == 0b11
+        n.tx.active = false
+        n.captured = false
+        tick(mut n)?
+        assert n.s.armed() == 0b01
+    }
+}
+
+test "while a computer's mouse is here only its edge is armed" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        let n = live(config.Settings {})
+        tick(mut n)?
+        assert n.s.armed() == 0b11
+        n.links[1].rx.start(5)
+        n.links[1].fed = native.now_us()
+        tick(mut n)?
+        assert n.s.armed() == 0b10
+        n.links[1].rx.stop(mut n.ops)
+        tick(mut n)?
+        assert n.s.armed() == 0b11
+    }
+}
+
+/// An `ORIGIN` on `edge`, at `x`, `y`.
+priv fn origin(edge: Edge, id: u32, x: f64, y: f64) -> native.Event { native.Event { kind: native.ORIGIN, code: id, x, y, edge: edge.code() } }
+
+test "a crossing goes out to the computer on the edge that was crossed, and lands by that edge's screen" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        for (edge, to) in [(Edge.Left, 0u64), (Edge.Right, 1)] {
+            let n = live(config.Settings {})
+            n.links[0].span = Span { x: 0.0, y: 0.0, len: 1000.0 }
+            n.links[1].span = Span { x: 1920.0, y: 0.0, len: 500.0 }
+            on_local(mut n, origin(edge, 7, if edge == Edge.Left { 0.0 } else { 1920.0 }, 250.0))?
+            assert n.tx.active && n.to == to && n.captured && n.id == 7
+            assert n.tx.along == n.links[to].edge.along(n.links[to].span, n.links[to].span.x, 250.0)
+        }
+        let n = live(config.Settings {})
+        n.links[0].span = Span { x: 0.0, y: 0.0, len: 1000.0 }
+        n.links[1].span = Span { x: 0.0, y: 0.0, len: 500.0 }
+        on_local(mut n, origin(.Left, 1, 0.0, 250.0))?
+        let left = n.tx.along
+        n.tx.active = false
+        on_local(mut n, origin(.Right, 2, 0.0, 250.0))?
+        assert n.to == 1 && n.tx.along != left
+    }
+}
+
+test "pushing through another edge while a computer's mouse is here leaves its crossing alone" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        let n = live(config.Settings {})
+        n.links[1].rx.start(5)
+        n.links[1].fed = native.now_us()
+        on_local(mut n, origin(.Left, 3, 0.0, 100.0))?
+        assert n.links[1].rx.active && !n.tx.active && !n.captured
+        // Through the driver's own edge it goes back.
+        on_local(mut n, origin(.Right, 4, 1920.0, 100.0))?
+        assert !n.links[1].rx.active && !n.tx.active && !n.captured
+        assert said() == "handed back to 10.0.0.3\n"
+    }
+}
+
+/// `head` as a packet that authenticated.
+priv fn packet(head: wire.Head) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    wire.encode(head, [], mut out)
+    out
+}
+
+test "an ack or a return counts only from the computer the crossing is on" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        let n = live(config.Settings {})
+        n.captured = true
+        n.tx.start(5, 0)
+        n.to = 1
+        n.tx.event(native.KEY, 30, 1, 0)
+        let out = std.bytes.Bytes.new()
+        n.tx.packet(true, mut out)
+        let ack = packet(wire.Head { kind: wire.ACK, epoch: 5, seq: 1, along: 1 })
+        on_packet(mut n, 0, ack.view_of())?
+        assert n.tx.pending()
+        on_packet(mut n, 1, ack.view_of())?
+        assert !n.tx.pending()
+        let back = packet(wire.Head { kind: wire.RETURN, epoch: 5, along: 100 })
+        on_packet(mut n, 0, back.view_of())?
+        assert n.tx.active && n.captured
+        on_packet(mut n, 1, back.view_of())?
+        assert !n.tx.active && !n.captured
+    }
+}
+
+test "a goodbye ends the crossing from that computer and no other" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        let n = live(config.Settings {})
+        n.links[1].rx.start(5)
+        let bye = packet(wire.Head { kind: wire.BYE, epoch: 5 })
+        on_packet(mut n, 0, bye.view_of())?
+        assert n.links[1].rx.active && said() == ""
+        on_packet(mut n, 1, bye.view_of())?
+        assert !n.links[1].rx.active && said() == "10.0.0.3 ended the crossing\n"
+    }
+}
+
+test "a crossing in from one computer takes the mouse from another, when it is the newer" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        let n = live(config.Settings {})
+        n.links[0].rx.start(5)
+        n.links[0].returned = 100
+        n.links[0].fed = native.now_us()
+        let older = wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }
+        on_input(mut n, 1, older, [], native.now_us())?
+        assert n.links[0].rx.active && !n.links[1].rx.active
+        let newer = wire.Head { kind: wire.INPUT, epoch: 7, along: 300 }
+        on_input(mut n, 1, newer, [], native.now_us())?
+        assert !n.links[0].rx.active && n.links[1].rx.active && n.links[1].rx.epoch == 7 && n.links[1].returned == 300
+        assert said() == "crossed in from 10.0.0.3\n"
+    }
+}
+
+test "a crossing in takes the mouse back from the computer it was away on, when it is the newer" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        let n = live(config.Settings {})
+        n.captured = true
+        n.tx.start(5, 0)
+        n.to = 0
+        on_input(mut n, 1, wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }, [], native.now_us())?
+        assert n.tx.active && !n.links[1].rx.active
+        on_input(mut n, 1, wire.Head { kind: wire.INPUT, epoch: 7, along: 300 }, [], native.now_us())?
+        assert !n.tx.active && !n.captured && n.links[1].rx.active
+        // Crossing in from the computer it was away on is the same.
+        let m = live(config.Settings {})
+        m.captured = true
+        m.tx.start(5, 0)
+        m.to = 0
+        on_input(mut m, 0, wire.Head { kind: wire.INPUT, epoch: 7, along: 300 }, [], native.now_us())?
+        assert !m.tx.active && m.links[0].rx.active
+    }
+}
+
+test "silence is measured on the computer the crossing is on" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        // Our mouse is on computer 0. Whichever is quiet, the other one has just been heard.
+        for (quiet, ended) in [(0u64, true), (1, false)] {
+            let n = live(config.Settings {})
+            n.captured = true
+            n.tx.start(5, 0)
+            n.to = 0
+            n.since = native.now_us()
+            n.sent = native.now_us()
+            advance_us(600_000)
+            n.links[1 - quiet].heard = native.now_us()
+            tick(mut n)?
+            assert !n.tx.active == ended
+        }
+        assert said().contains("lost 10.0.0.2\n") && !said().contains("lost 10.0.0.3")
+    }
+}
+
+test "quitting ends whichever crossing is on" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        let away = live(config.Settings {})
+        away.captured = true
+        away.tx.start(5, 0)
+        away.to = 1
+        quit(mut away)?
+        assert !away.tx.active && !away.captured
+        let here = live(config.Settings {})
+        here.links[0].rx.start(5)
+        quit(mut here)?
+        assert !here.links[0].rx.active
     }
 }

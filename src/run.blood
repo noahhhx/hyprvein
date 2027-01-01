@@ -9,22 +9,43 @@ priv const HELLO_US: u64 = 1_000_000
 /// Datagrams handled per wake, so a flood cannot starve local input and `tick`.
 priv const BURST: u64 = 64
 
+/// A computer we share with, and everything that is its alone.
+pub struct Link {
+    /// The edge that leads to it. No other link has the same one.
+    edge: Edge
+    /// As written in the `peers` file.
+    peer: str
+    udp: native.Udp = native.Udp.none()
+    /// Everything on the network to or from it goes through this: sealed going out, opened coming in.
+    chan: Channel
+    span: Span = Span {}
+    ready: bool = false
+    /// The last thing said about it: connected, as opposed to waiting. It is connected once its
+    /// barrier is placed and it has been heard lately, and then its edge is armed.
+    up: bool = false
+    rx: Receiver = Receiver {}
+    /// Where the last crossing from it went back, to repeat if that packet was lost.
+    returned: u32 = 0
+    heard: u64 = 0
+    /// Last input packet for the current crossing from it.
+    fed: u64 = 0
+    /// It wants an ack once its input is applied.
+    owe_ack: bool = false
+    greeted: u64 = 0
+}
+
+/// What there is one of, and the links to the computers we share with.
+///
+/// We have one mouse, so at most one of these holds: our mouse is away on one link (`tx.active`,
+/// and `to` says which), or one link's mouse is here (that link's `rx.active`, and `here` says
+/// which). Whatever starts one ends the other.
 pub struct Node {
     /// The settings. Of its timings, `resend_us` is how long to wait for an ack before resending,
     /// `return_us` how long the peer may be silent before a crossing ends, and `offline_us` how
     /// long before the edge stops capturing.
     cfg: config.Settings = config.Settings {}
     s: native.Session
-    udp: native.Udp = native.Udp.none()
-    edge: Edge
-    /// The computer we share with, as written in the `peers` file.
-    peer: str
-    /// Everything on the network goes through this: sealed going out, opened coming in.
-    chan: Channel
-    span: Span = Span {}
-    ready: bool = false
-    /// Our barrier is on, so pushing the edge crosses.
-    armed: bool = false
+    links: Vec<Link> = []
     /// Hyprland is giving us input, under this activation id.
     captured: bool = false
     id: u32 = 0
@@ -35,16 +56,9 @@ pub struct Node {
     /// When the current crossing from us began.
     since: u64 = 0
     tx: Sender = Sender {}
-    rx: Receiver = Receiver {}
-    /// Where the last crossing to us went back, to repeat if that packet was lost.
-    returned: u32 = 0
-    heard: u64 = 0
-    /// Last input packet for the current crossing to us.
-    fed: u64 = 0
-    /// The peer wants an ack once its input is applied.
-    owe_ack: bool = false
+    /// The link that `tx` is crossing to, while `tx.active`.
+    to: u64 = 0
     sent: u64 = 0
-    greeted: u64 = 0
     dirty: bool = false
     out: std.bytes.Bytes
     /// What `out` becomes once sealed, and what goes on the wire.
@@ -55,26 +69,42 @@ pub struct Node {
     rtt: Vec<u64> = []
 }
 
+/// The link whose mouse is here.
+priv fn here(n: Node) -> Option<u64> {
+    for i in 0..n.links.len() {
+        if n.links[i].rx.active { return .Some(i) }
+    }
+    .None
+}
+
+/// The link on the edge with this code.
+priv fn link_at(n: Node, edge: u32) -> Option<u64> {
+    for i in 0..n.links.len() {
+        if n.links[i].edge.code() == edge { return .Some(i) }
+    }
+    .None
+}
+
 /// Say that the cursor crossed, unless the settings ask for quiet.
 priv fn note(n: Node, line: str) needs { std.sys.Stdio } fails { Failed } {
     if n.cfg.crossings { say(line)? }
 }
 
-/// Seal the packet in `n.out` and send it. Without a session there is nothing to send under.
-priv fn transmit(mut n: Node) needs { native.Os } {
-    if n.chan.seal(n.out, mut n.sealed) { n.udp.send(n.sealed) }
+/// Seal the packet in `n.out` and send it to link `i`. Without a session there is nothing to send under.
+priv fn transmit(mut n: Node, i: u64) needs { native.Os } {
+    if n.links[i].chan.seal(n.out, mut n.sealed) { n.links[i].udp.send(n.sealed) }
 }
 
-priv fn send_head(mut n: Node, head: wire.Head) needs { native.Os } {
+priv fn send_head(mut n: Node, i: u64, head: wire.Head) needs { native.Os } {
     wire.encode(head, [], mut n.out)
-    transmit(mut n)
+    transmit(mut n, i)
 }
 
-/// Keep the channel stocked with random bytes for its next ephemeral key.
-priv fn restock(mut n: Node) needs { std.sys.Random } fails { Failed } {
-    if !n.chan.hungry() { return }
+/// Keep link `i`'s channel stocked with random bytes for its next ephemeral key.
+priv fn restock(mut n: Node, i: u64) needs { std.sys.Random } fails { Failed } {
+    if !n.links[i].chan.hungry() { return }
     let bytes = std.sys.Random.bytes(32) catch { _ => fail Failed { why: "cannot get random bytes" } }
-    n.chan.stock(pairing.key_of(bytes))
+    n.links[i].chan.stock(pairing.key_of(bytes))
 }
 
 priv fn put(mut n: Node, kind: u32, code: u32, down: bool) needs { native.Os, std.sys.Clock } {
@@ -122,22 +152,31 @@ priv fn settle(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.s
     check(n.s.flush())?
 }
 
+/// Tell the computer our mouse is on that we are done.
 priv fn send_bye(mut n: Node) needs { native.Os } {
     let epoch = n.tx.epoch
-    send_head(mut n, wire.Head { kind: wire.BYE, epoch })
+    send_head(mut n, n.to, wire.Head { kind: wire.BYE, epoch })
 }
 
-/// Put our cursor just inside the edge, ending any capture.
-priv fn land(mut n: Node, along: u32) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
-    let (x, y) = n.edge.inside(n.span, along)
+/// Put our cursor just inside the edge of link `i`, ending any capture.
+priv fn land(mut n: Node, i: u64, along: u32) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
+    let (x, y) = n.links[i].edge.inside(n.links[i].span, along)
     n.s.release(n.id, x, y)
     settle(mut n)?
 }
 
-/// Tell the peer we are done, then put our cursor just inside the edge.
+/// Tell the peer we are done, then put our cursor just inside the edge that led to it.
 priv fn come_home(mut n: Node, along: u32) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
     send_bye(mut n)
-    land(mut n, along)?
+    land(mut n, n.to, along)?
+}
+
+/// End the crossing from link `i`, telling it where the cursor went back.
+priv fn give_back(mut n: Node, i: u64) needs { native.Os, std.sys.Clock } fails { Failed } {
+    n.links[i].rx.stop(mut n.ops)
+    inject(mut n)?
+    let (epoch, along) = (n.links[i].rx.epoch, n.links[i].returned)
+    send_head(mut n, i, wire.Head { kind: wire.RETURN, epoch, along })
 }
 
 priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
@@ -150,33 +189,43 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock
             n.early_y += ev.y
         }
     } else if ev.kind == native.READY {
-        n.span = Span { x: ev.x, y: ev.y, len: ev.code.to_f64() }
-        n.ready = true
+        if link_at(n, ev.edge) is .Some(i) {
+            n.links[i].span = Span { x: ev.x, y: ev.y, len: ev.code.to_f64() }
+            n.links[i].ready = true
+        }
     } else if ev.kind == native.ENTER {
         n.early_id = ev.code
         n.early_x = 0.0
         n.early_y = 0.0
     } else if ev.kind == native.ORIGIN {
-        let along = n.edge.along(n.span, ev.x, ev.y)
+        let .Some(i) = link_at(n, ev.edge) else {
+            // Not an edge we share, so nobody above will let it go.
+            n.s.release(ev.code, ev.x, ev.y)
+            return
+        }
         n.captured = true
         n.id = ev.code
-        if n.rx.active {
+        let along = n.links[i].edge.along(n.links[i].span, ev.x, ev.y)
+        let driver = here(n)
+        if driver == .Some(i) {
             // The peer's mouse pushed back through our edge: hand it back.
-            n.returned = along
-            n.rx.stop(mut n.ops)
-            land(mut n, along)?
-            inject(mut n)?
-            let epoch = n.rx.epoch
-            send_head(mut n, wire.Head { kind: wire.RETURN, epoch, along })
-            note(n, "handed back")?
+            n.links[i].returned = along
+            land(mut n, i, along)?
+            give_back(mut n, i)?
+            note(n, "handed back to ${n.links[i].peer}")?
+        } else if driver.is_some() {
+            // A computer's mouse is here, and only its edge is armed, so this crossing was already
+            // on its way: put the cursor back inside the edge and let the other one go on.
+            land(mut n, i, along)?
         } else {
             n.tx.start(native.epoch(), along)
+            n.to = i
             n.locks = n.s.locks()
             n.tx.event(native.LOCKS, 0, n.locks.to_i32(), 0)
             if n.early_id == ev.code { n.tx.motion(n.early_x, n.early_y) }
             n.since = native.now_us()
             n.dirty = true
-            note(n, "crossed out")?
+            note(n, "crossed out to ${n.links[i].peer}")?
         }
     } else if ev.kind == native.LEAVE {
         if ev.code == n.id && n.captured {
@@ -207,126 +256,154 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock
     }
 }
 
-priv fn on_input(mut n: Node, head: wire.Head, data: [u8], now: u64) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
-    if !n.ready { return }
-    if head.epoch == n.rx.epoch && !n.rx.active {
+priv fn on_input(mut n: Node, i: u64, head: wire.Head, data: [u8], now: u64) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
+    if !n.links[i].ready { return }
+    if head.epoch == n.links[i].rx.epoch && !n.links[i].rx.active {
         // It missed our `RETURN`.
-        let along = n.returned
-        send_head(mut n, wire.Head { kind: wire.RETURN, epoch: head.epoch, along })
+        let along = n.links[i].returned
+        send_head(mut n, i, wire.Head { kind: wire.RETURN, epoch: head.epoch, along })
         return
     }
-    if head.epoch != n.rx.epoch {
+    if head.epoch != n.links[i].rx.epoch {
         // Late packets of an older crossing, unless the peer's clock went back.
-        if head.epoch < n.rx.epoch && now - n.fed < n.cfg.offline_us { return }
-        // Both crossed at once: the newer one wins.
+        if head.epoch < n.links[i].rx.epoch && now - n.links[i].fed < n.cfg.offline_us { return }
+        // Both crossed at once, or another computer's mouse is here: the newer one wins.
         if n.tx.active && n.tx.epoch > head.epoch { return }
-        n.rx.stop(mut n.ops)
+        if here(n) is .Some(j) && j != i && n.links[j].rx.epoch > head.epoch { return }
+        if n.tx.active && n.to != i { send_bye(mut n) }
+        if here(n) is .Some(j) && j != i { give_back(mut n, j)? }
+        n.links[i].rx.stop(mut n.ops)
         inject(mut n)?
-        n.rx.start(head.epoch)
-        n.returned = head.along
-        land(mut n, head.along)?
-        note(n, "crossed in")?
+        n.links[i].rx.start(head.epoch)
+        n.links[i].returned = head.along
+        land(mut n, i, head.along)?
+        note(n, "crossed in from ${n.links[i].peer}")?
     }
-    n.fed = now
-    n.rx.apply(head, data, mut n.ops)
-    if head.flags & wire.WANT_ACK != 0 { n.owe_ack = true }
+    n.links[i].fed = now
+    n.links[i].rx.apply(head, data, mut n.ops)
+    if head.flags & wire.WANT_ACK != 0 { n.links[i].owe_ack = true }
 }
 
-/// A packet from the other computer that authenticated.
-priv fn on_packet(mut n: Node, data: [u8]) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
+/// A packet from link `i` that authenticated.
+priv fn on_packet(mut n: Node, i: u64, data: [u8]) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
     let .Some(head) = wire.decode(data) else { return }
     let now = native.now_us()
-    if !online(n, now) {
+    if !online(n, i, now) {
         // Answer at once, so both edges open together.
-        n.greeted = 0
+        n.links[i].greeted = 0
     }
-    n.heard = now
+    n.links[i].heard = now
+    // The crossing out counts only what the computer it is on says.
+    let mine = n.tx.active && n.to == i
     if head.kind == wire.INPUT {
-        on_input(mut n, head, data, now)?
+        on_input(mut n, i, head, data, now)?
     } else if head.kind == wire.ACK {
-        if n.cfg.stats && n.tx.active && head.epoch == n.tx.epoch && head.seq == n.tx.seq { n.rtt.push(now - n.sent) }
-        n.tx.on_ack(head)
+        if mine {
+            if n.cfg.stats && head.epoch == n.tx.epoch && head.seq == n.tx.seq { n.rtt.push(now - n.sent) }
+            n.tx.on_ack(head)
+        }
     } else if head.kind == wire.BYE {
-        if n.rx.active && head.epoch == n.rx.epoch {
-            n.rx.stop(mut n.ops)
+        if n.links[i].rx.active && head.epoch == n.links[i].rx.epoch {
+            n.links[i].rx.stop(mut n.ops)
             inject(mut n)?
-            note(n, "the other computer ended the crossing")?
+            note(n, "${n.links[i].peer} ended the crossing")?
         }
     } else if head.kind == wire.RETURN {
-        if n.tx.active && head.epoch == n.tx.epoch {
-            land(mut n, head.along)?
-            note(n, "came back")?
+        if mine && head.epoch == n.tx.epoch {
+            land(mut n, i, head.along)?
+            note(n, "came back from ${n.links[i].peer}")?
         }
     }
 }
 
-/// A datagram from the network: the channel opens it, answers it, or drops it.
-priv fn on_datagram(mut n: Node, data: [u8], mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
-    restock(mut n)?
+/// A datagram from link `i`: its channel opens it, answers it, or drops it.
+priv fn on_datagram(mut n: Node, i: u64, data: [u8], mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
+    restock(mut n, i)?
     let now = native.now_us()
-    let heard = n.chan.receive(data, now, mut plain, mut reply)
+    let heard = n.links[i].chan.receive(data, now, mut plain, mut reply)
     if heard == Heard.Data {
-        on_packet(mut n, plain)?
+        on_packet(mut n, i, plain)?
     } else if heard == Heard.Reply {
-        n.udp.send(reply)
+        n.links[i].udp.send(reply)
     } else if heard == Heard.Linked {
         // A new session: say hello under it at once, so the other side switches to it too.
-        n.heard = now
-        n.greeted = now
-        send_head(mut n, wire.Head { kind: wire.HELLO })
+        n.links[i].heard = now
+        n.links[i].greeted = now
+        send_head(mut n, i, wire.Head { kind: wire.HELLO })
     } else if heard == Heard.Refused {
-        say("refused a connection from ${n.peer}: pair the two computers again")?
+        say("refused a connection from ${n.links[i].peer}: pair the two computers again")?
     }
 }
 
-/// Handle what has arrived, at most `BURST` datagrams, and say how many. The poll is
+/// Handle what has arrived from link `i`, at most `BURST` datagrams, and say how many. The poll is
 /// level-triggered, so the rest are picked up on the next wake.
-priv fn drain(mut n: Node, mut buf: [u8; 1097], mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes, recv: (mut [u8]) -> u32) -> u64 needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
+priv fn drain(mut n: Node, i: u64, mut buf: [u8; 1097], mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes, recv: (mut [u8]) -> u32) -> u64 needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
     for taken in 0..BURST {
         let len = recv(mut buf).to_u64()
         if len == 0 { return taken }
-        on_datagram(mut n, buf[0..len], mut plain, mut reply)?
+        on_datagram(mut n, i, buf[0..len], mut plain, mut reply)?
     }
     BURST
 }
 
-priv fn online(n: Node, now: u64) -> bool { n.heard > 0 && now - n.heard < n.cfg.offline_us }
+priv fn online(n: Node, i: u64, now: u64) -> bool { n.links[i].heard > 0 && now - n.links[i].heard < n.cfg.offline_us }
+
+/// The edges that capture: those of the links that are up. While a computer's mouse is here, only
+/// its edge, so pushing back through it returns the mouse and no other crossing can start.
+priv fn armed_edges(n: Node) -> u32 {
+    let driver = here(n)
+    let edges: u32 = 0
+    for i in 0..n.links.len() {
+        if n.links[i].up && (driver.is_none() || driver == .Some(i)) { edges |= n.links[i].edge.bit() }
+    }
+    edges
+}
 
 /// Send what is due and notice silence.
 priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
     let now = native.now_us()
-    restock(mut n)?
-    if n.chan.poll(now, std.sys.Clock.wall().ns.to_u64(), mut n.sealed) { n.udp.send(n.sealed) }
+    let wall = std.sys.Clock.wall().ns.to_u64()
+    for i in 0..n.links.len() {
+        restock(mut n, i)?
+        if n.links[i].chan.poll(now, wall, mut n.sealed) { n.links[i].udp.send(n.sealed) }
+    }
     if n.tx.flush(now) { n.dirty = true }
     if n.tx.active {
-        let last = if n.heard > n.since { n.heard } else { n.since }
+        let to = n.to
+        let last = if n.links[to].heard > n.since { n.links[to].heard } else { n.since }
         if now - last > n.cfg.return_us {
             let along = n.tx.along
             come_home(mut n, along)?
-            say("lost the other computer")?
+            say("lost ${n.links[to].peer}")?
         } else if n.dirty || now - n.sent >= (if n.tx.pending() { n.cfg.resend_us } else { BEAT_US }) {
             n.tx.packet(n.cfg.stats || !n.dirty || now - last > QUIET_US, mut n.out)
             // Stamped first, so round trips include the send itself.
             n.sent = native.now_us()
-            transmit(mut n)
+            transmit(mut n, to)
         }
     }
     n.dirty = false
-    if n.rx.active && now - n.fed > n.cfg.return_us {
-        n.rx.stop(mut n.ops)
-        inject(mut n)?
-        say("lost the other computer")?
+    for i in 0..n.links.len() {
+        if n.links[i].rx.active && now - n.links[i].fed > n.cfg.return_us {
+            n.links[i].rx.stop(mut n.ops)
+            inject(mut n)?
+            say("lost ${n.links[i].peer}")?
+        }
+        if now - n.links[i].greeted >= HELLO_US {
+            n.links[i].greeted = now
+            send_head(mut n, i, wire.Head { kind: wire.HELLO })
+        }
+        let want = n.links[i].ready && online(n, i, now)
+        if want != n.links[i].up {
+            n.links[i].up = want
+            say(if want { "connected to ${n.links[i].peer}" } else { "waiting for ${n.links[i].peer}" })?
+        }
     }
-    if now - n.greeted >= HELLO_US {
-        n.greeted = now
-        send_head(mut n, wire.Head { kind: wire.HELLO })
-    }
-    let want = n.ready && online(n, now)
-    if want != n.armed && !n.captured {
-        n.armed = want
-        n.s.arm(if want { n.edge.bit() } else { 0 })
+    // Not during a capture: Hyprland would keep the mouse.
+    let edges = armed_edges(n)
+    if !n.captured && edges != n.s.armed() {
+        n.s.arm(edges)
         check(n.s.flush())?
-        say(if want { "connected" } else { "waiting for the other computer" })?
     }
     if n.rtt.len() >= 1000 {
         report("input to ack", mut n.rtt)?
@@ -340,7 +417,7 @@ priv fn patience(n: Node) -> i32 {
         1
     } else if n.tx.active && n.tx.pending() {
         std.num.max((n.cfg.resend_us / 1000).to_i32(), 1)
-    } else if n.tx.active || n.rx.active {
+    } else if n.tx.active || here(n).is_some() {
         (BEAT_US / 1000).to_i32()
     } else {
         500
@@ -353,11 +430,11 @@ priv fn quit(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
         let along = n.tx.along
         come_home(mut n, along)?
     }
-    if n.rx.active {
-        let (epoch, along) = (n.rx.epoch, n.returned)
-        send_head(mut n, wire.Head { kind: wire.RETURN, epoch, along })
+    if here(n) is .Some(i) {
+        let (epoch, along) = (n.links[i].rx.epoch, n.links[i].returned)
+        send_head(mut n, i, wire.Head { kind: wire.RETURN, epoch, along })
+        n.links[i].rx.stop(mut n.ops)
     }
-    n.rx.stop(mut n.ops)
     inject(mut n)?
     n.s.close()
 }
@@ -374,20 +451,27 @@ priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.
     Channel.new(secret, key)
 }
 
-/// Share the mouse and keyboard with `ip` through `edge` until Hyprland goes away or we are told to stop.
-priv fn share(cfg: config.Settings, edge: Edge, ip: std.sys.Ipv4Addr) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
-    let peer = ip.text()
+/// Share the mouse and keyboard with each of `peers` through its edge until Hyprland goes away or we are told to stop.
+priv fn share(cfg: config.Settings, peers: Vec<config.Peer>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
     // Before Hyprland is touched: an unpaired computer fails here.
     let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
-    let chan = open_channel(place, ip)?
-    let s = open(edge.bit())?
-    let .Some(udp) = s.connect(ip, cfg.port, cfg.dscp) else {
-        fail Failed { why: "cannot use UDP port ${cfg.port} with $peer (is hyprvein already running?)" }
+    let links: Vec<Link> = []
+    let edges: u32 = 0
+    for p in peers {
+        links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(place, p.address)? })
+        edges |= p.edge.bit()
+    }
+    let s = open(edges)?
+    for i in 0..peers.len() {
+        let .Some(udp) = s.connect(peers[i].address, cfg.port, cfg.dscp) else {
+            fail Failed { why: "cannot use UDP port ${cfg.port} with ${links[i].peer} (is hyprvein already running?)" }
+        }
+        links[i].udp = udp
     }
     // Asked now only to turn on what key capture needs before the first crossing.
     let _ = s.locks()
     let n = Node {
-        cfg: cfg.clone(), s, udp, edge, chan, peer
+        cfg: cfg.clone(), s, links
         tx: Sender { home: cfg.home }
         out: std.bytes.Bytes.with_capacity(wire.MAX_PACKET)
         sealed: std.bytes.Bytes.with_capacity(wire.MAX_PACKET + OVERHEAD)
@@ -395,7 +479,7 @@ priv fn share(cfg: config.Settings, edge: Edge, ip: std.sys.Ipv4Addr) needs { na
     let (plain, reply) = (std.bytes.Bytes.with_capacity(wire.MAX_PACKET), std.bytes.Bytes.with_capacity(HANDSHAKE))
     let ev = native.Event {}
     let buf: [u8; 1097] = [0; 1097]
-    say("waiting for the other computer")?
+    for l in n.links { say("waiting for ${l.peer}")? }
     while true {
         let got = n.s.wait(patience(n), cfg.spin)
         check(got)?
@@ -404,12 +488,17 @@ priv fn share(cfg: config.Settings, edge: Edge, ip: std.sys.Ipv4Addr) needs { na
             return
         }
         if got & native.HAS_PACKET != 0 {
-            drain(mut n, mut buf, mut plain, mut reply) { b => udp.recv(mut b) }?
+            for i in 0..n.links.len() {
+                let udp = n.links[i].udp
+                drain(mut n, i, mut buf, mut plain, mut reply) { b => udp.recv(mut b) }?
+            }
             inject(mut n)?
-            if n.owe_ack {
-                n.owe_ack = false
-                let (epoch, seq, along) = (n.rx.epoch, n.rx.seen, n.rx.applied)
-                send_head(mut n, wire.Head { kind: wire.ACK, epoch, seq, along })
+            for i in 0..n.links.len() {
+                if n.links[i].owe_ack {
+                    n.links[i].owe_ack = false
+                    let (epoch, seq, along) = (n.links[i].rx.epoch, n.links[i].rx.seen, n.links[i].rx.applied)
+                    send_head(mut n, i, wire.Head { kind: wire.ACK, epoch, seq, along })
+                }
             }
         }
         while n.s.next(mut ev) { on_local(mut n, ev)? }

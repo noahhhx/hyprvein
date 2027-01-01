@@ -148,10 +148,36 @@ test "a peer needs an address and an edge, both well formed" {
     for e in all { assert why("[[peers]]\naddress = \"1.2.3.4\"\nedge = \"$e\"\n") == "" }
 }
 
-test "more than one peer is refused with the reason" {
-    let two = "${PEER}\n${PEER}"
-    assert why(two).contains("shares with one computer for now")
-    assert why(two).contains("peers has 2 entries")
+/// A file with a `[[peers]]` for each of these addresses and edges.
+priv fn file_of(entries: [(str, str)]) -> str {
+    let out = ""
+    for (address, edge) in entries { out.push("[[peers]]\naddress = \"$address\"\nedge = \"$edge\"\n\n") }
+    out
+}
+
+test "a computer for each edge is accepted, in the order written" {
+    let text = file_of([("10.0.0.1", "top"), ("10.0.0.2", "left"), ("10.0.0.3", "bottom"), ("10.0.0.4", "right")])
+    assert parse(text)?.peers == [
+        Peer { address: ip("10.0.0.1"), edge: .Top },
+        Peer { address: ip("10.0.0.2"), edge: .Left },
+        Peer { address: ip("10.0.0.3"), edge: .Bottom },
+        Peer { address: ip("10.0.0.4"), edge: .Right },
+    ]
+}
+
+test "a computer named twice is refused, naming both entries and the address" {
+    assert why(file_of([("10.0.0.1", "left"), ("10.0.0.1", "right")])) == "peers[1].address is 10.0.0.1, the same as peers[0]"
+    assert why(file_of([("10.0.0.1", "left"), ("10.0.0.2", "right"), ("10.0.0.2", "top")])) == "peers[2].address is 10.0.0.2, the same as peers[1]"
+}
+
+test "an edge used twice is refused, naming both entries and the edge" {
+    assert why(file_of([("10.0.0.1", "right"), ("10.0.0.2", "right")])) == "peers[1].edge is right, the same as peers[0]: each computer needs its own edge"
+    assert why(file_of([("10.0.0.1", "left"), ("10.0.0.2", "right"), ("10.0.0.3", "left")])) == "peers[2].edge is left, the same as peers[0]: each computer needs its own edge"
+}
+
+test "a mistake in a later computer is named by its place in the file" {
+    assert why("${PEER}\n[[peers]]\naddress = \"10.0.0.2\"\n") == "peers[1].edge is required: left, right, top or bottom"
+    assert why("${PEER}\n[[peers]]\naddress = \"10.0.0.2\"\nedge = \"left\"\ncolour = \"red\"\n") == "unknown setting peers[1].colour"
 }
 
 test "a release chord that cannot work is refused under its setting's name" {
@@ -181,6 +207,8 @@ test "rendered settings read back the same" {
         crossings: false
     }
     assert parse(render(custom))? == custom
+    let several = Settings { peers: [Peer { address: ip("10.1.2.3"), edge: .Top }, Peer { address: ip("10.1.2.4"), edge: .Left }, Peer { address: ip("10.1.2.5"), edge: .Right }] }
+    assert parse(render(several))? == several
     for e in [hyprvein.Edge.Left, .Right, .Top, .Bottom] {
         let one = Settings { peers: [Peer { address: ip("192.168.1.20"), edge: e }] }
         assert parse(render(one))? == one
