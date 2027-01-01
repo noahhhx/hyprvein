@@ -49,7 +49,7 @@ body[data-md-color-scheme="slate"][data-md-color-primary][data-md-color-accent] 
 }
 .md-typeset h2 { font-weight: 600; }
 
-.md-nav__link--active,
+.md-nav__item .md-nav__link--active,
 .md-nav__item--active > .md-nav__link {
   color: var(--hv-red-text);
 }
@@ -106,12 +106,10 @@ body[data-md-color-scheme="slate"][data-md-color-primary][data-md-color-accent] 
 .md-banner a { color: #58e1ff; text-decoration: underline; }
 
 .md-content__inner:has(.crossing) {
-  max-width: 30rem;
-  margin: 0 auto;
-  padding: 3rem 0.8rem 0;
+  max-width: 32rem;
 }
-.md-content__inner:has(.crossing)::before { display: none; }
 .md-content__inner:has(.crossing) h1 { font-size: 2.4rem; margin-bottom: 0.6rem; }
+.md-typeset .mark { height: 0.9em; margin: 0 -0.5em 0 -0.15em; vertical-align: -0.1em; }
 .crossing {
   display: block;
   width: 100%;
@@ -132,22 +130,22 @@ body[data-md-color-scheme="slate"][data-md-color-primary][data-md-color-accent] 
 .md-typeset .actions a.quiet:hover { color: var(--hv-cyan); }
 
 @media (prefers-reduced-motion: no-preference) {
-  .crossing .cursor { animation: hv-cursor 10s ease-in-out infinite; }
-  .crossing .tile-left { animation: hv-left 10s ease-in-out infinite; }
-  .crossing .tile-right { animation: hv-right 10s ease-in-out infinite; }
+  .crossing .cursor { animation: hv-cursor 6s ease-in-out infinite; }
+  .crossing .tile-left { animation: hv-left 6s linear infinite; }
+  .crossing .tile-right { animation: hv-right 6s linear infinite; }
 }
 @keyframes hv-cursor {
-  0%, 35% { transform: translate(60px, 38px); }
-  50%, 85% { transform: translate(232px, 38px); }
-  100% { transform: translate(60px, 38px); }
+  0%, 100% { transform: translate(60px, 38px); }
+  25%, 50% { transform: translate(232px, 38px); }
+  75% { transform: translate(60px, 38px); }
 }
 @keyframes hv-left {
-  0%, 40% { opacity: 1; }
-  47%, 88% { opacity: 0.3; }
-  97%, 100% { opacity: 1; }
+  0%, 11% { opacity: 1; }
+  15%, 61% { opacity: 0.3; }
+  65%, 100% { opacity: 1; }
 }
 @keyframes hv-right {
-  0%, 40% { opacity: 0.3; }
-  47%, 88% { opacity: 1; }
-  97%, 100% { opacity: 0.3; }
+  0%, 11% { opacity: 0.3; }
+  15%, 61% { opacity: 1; }
+  65%, 100% { opacity: 0.3; }
 }
