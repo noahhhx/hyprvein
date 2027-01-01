@@ -371,13 +371,7 @@ priv fn armed_edges(n: Node) -> u32 {
 priv fn reopen(mut n: Node, i: u64, now: u64) needs { native.Os } {
     if online(n, i, now) || n.links[i].rx.active || (n.tx.active && n.to == i) { return }
     let address = std.sys.Ipv4Addr.parse(n.links[i].peer) ?? std.sys.Ipv4Addr.UNSPECIFIED
-    let udp = match n.s.connect(address, n.cfg.port, n.cfg.dscp) {
-        .Socket(udp) => udp,
-        .NoRoute => native.Udp.none(),
-        .Refused => return,
-    }
-    n.s.disconnect(n.links[i].udp)
-    n.links[i].udp = udp
+    n.links[i].udp = n.s.renew(n.links[i].udp, address, n.cfg.port, n.cfg.dscp)
 }
 
 priv fn greeting_due(n: Node, i: u64, now: u64) -> bool { now - n.links[i].greeted >= HELLO_US }
