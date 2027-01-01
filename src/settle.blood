@@ -1,0 +1,98 @@
+/// When to act on the config file while `share` runs, from what each look at it found. Pure, so
+/// it is tested without a file or a clock.
+///
+/// An editor that saves by truncating the file and then writing it shows a half-written file for a
+/// moment. So nothing is done until two looks in a row find the same thing, and what they find is
+/// compared by value, not by the file's age: editors that replace the file and links into
+/// `/nix/store` change no modification time we could trust.
+namespace hyprvein
+
+/// What a look found: the settings to run with, or why there are none.
+@derive(Eq)
+pub enum Found {
+    Settings(config.Settings)
+    Wrong(str)
+}
+
+/// One look at the config file, the words on the command line applied, and the warnings about
+/// files that were skipped.
+@derive(Eq)
+pub struct Look {
+    found: Found
+    warnings: Vec<str>
+}
+
+/// What to do about a look.
+@derive(Eq)
+pub enum Step {
+    /// Nothing: it is not settled, nothing changed, or this was said already.
+    Quiet
+    /// Say why the old settings stay.
+    Tell(str)
+    /// Run with these instead.
+    Change(config.Settings)
+}
+
+/// What a settled look comes to, and the warnings in it that are new.
+pub struct Seen {
+    step: Step
+    fresh: Vec<str>
+}
+
+/// Something said about a look, so that it is not said again.
+@derive(Eq)
+priv struct Told {
+    look: Look
+    why: str
+}
+
+pub struct Settle {
+    /// The look before the next one, which is what the next one must agree with.
+    priv last: Look
+    priv told: Option<Told> = .None
+    /// The warnings on screen, so that each is shown once however often the file is looked at.
+    priv shown: Vec<str>
+}
+
+/// Start from `first`, what the settings in use came from and what was said about it.
+pub fn Settle.new(first: Look) -> Settle {
+    let shown = first.warnings.clone()
+    Settle { last: first.clone(), shown }
+}
+
+/// Take the next look, while `running` is in use.
+pub fn Settle.see(mut s: Settle, look: Look, running: config.Settings) -> Seen {
+    let settled = look == s.last
+    s.last = look.clone()
+    if !settled { return Seen { step: .Quiet, fresh: [] } }
+    let fresh = look.warnings.filter { w => !s.shown.contains(w) }
+    s.shown = look.warnings.clone()
+    let step = match look.found {
+        .Wrong(why) => if s.tell(why) { Step.Tell(why.clone()) } else { Step.Quiet },
+        .Settings(wanted) => {
+            if wanted == running {
+                // Back to what runs, so the same mistake is worth saying again.
+                s.told = .None
+                Step.Quiet
+            } else {
+                Step.Change(wanted.clone())
+            }
+        },
+    }
+    Seen { step, fresh }
+}
+
+/// Whether `why` is news about the settled look, and now known to be.
+priv fn Settle.tell(mut s: Settle, why: str) -> bool {
+    let told = Told { look: s.last.clone(), why: why.clone() }
+    if s.told == .Some(told.clone()) { return false }
+    s.told = .Some(told)
+    true
+}
+
+/// The change could not be made, for `why`. Whether that is news: it is not, if it is what was said
+/// about this look last time, so a change that keeps failing is said once and retried in silence.
+pub fn Settle.refused(mut s: Settle, why: str) -> bool { s.tell(why) }
+
+/// The change was made.
+pub fn Settle.applied(mut s: Settle) { s.told = .None }

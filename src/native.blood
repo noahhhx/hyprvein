@@ -214,7 +214,7 @@ pub struct Session {
 }
 
 /// Our UDP socket to the peer.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Udp { priv fd: i32 = -1 }
 
 /// No socket: sending does nothing and nothing arrives.
@@ -825,9 +825,26 @@ pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8
     .Some(Udp { fd })
 }
 
+/// Close the socket to one peer, which `connect` made. The port stays ours as long as another socket holds it.
+pub fn Session.disconnect(mut s: Session, u: Udp) needs { Os } {
+    s.udps = s.udps.filter { fd => fd != u.fd }
+    close_fd(u.fd)
+}
+
 /// Mark the packets sent from now on with `dscp`, as `connect` does.
 pub fn Udp.mark(u: Udp, dscp: u8) needs { Os } {
     let _ = std.os.Libc.setsockopt(u.fd, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: tos(dscp) }, 4) ?? 0
+}
+
+/// How many peers' sockets are open, which is how many `wait` watches.
+pub fn Session.sockets(s: Session) -> u64 { s.udps.len() }
+
+/// The DSCP its packets carry, or 0 if the socket is closed.
+pub fn Udp.dscp(u: Udp) -> u8 needs { Os } {
+    let value = std.os.SockValue { bytes: [0; 128] }
+    let len = std.os.SockLen { len: 4 }
+    let _ = std.os.Libc.getsockopt(u.fd, IPPROTO_IP, IP_TOS, mut value, mut len) ?? 0
+    (value.load_u32_le(0) >> 2).to_u8()
 }
 
 /// Best effort: a full buffer or an absent peer is the same as a lost packet.
@@ -886,6 +903,9 @@ pub fn Session.close(mut s: Session) needs { Os } {
 /// Wait for captured input (bit 1), a packet on any socket (bit 2), a signal to quit (bit 4, until the process
 /// ends) or the timeout (0); -1 when Hyprland is gone. `spin` polls without sleeping: lowest
 /// latency, one busy core.
+///
+/// One `poll` takes 16 descriptors, 3 of them ours, so there can be 13 sockets. There is one for
+/// each edge, at most 4. Swapping the peers opens up to 4 more, but the swap ends before the next wait.
 pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { Os, std.sys.Clock, std.sys.Stdio } {
     let deadline = now_us() + timeout_ms.to_u64() * 1000
     while true {
@@ -899,8 +919,8 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
         let p = std.os.poll_batch(s.ei, POLLIN)
         p.items[1] = std.os.PollFd { fd: s.wl, events: POLLIN, revents: 0 }
         p.items[2] = std.os.PollFd { fd: s.sig, events: POLLIN, revents: 0 }
-        for i in 0..s.udps.len() { p.items[3 + i] = std.os.PollFd { fd: s.udps[i], events: POLLIN, revents: 0 } }
-        let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3 + s.udps.len()), if spin { 0 } else { left }) catch {
+        for i in 0..s.sockets() { p.items[3 + i] = std.os.PollFd { fd: s.udps[i], events: POLLIN, revents: 0 } }
+        let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3 + s.sockets()), if spin { 0 } else { left }) catch {
             std.os.Errno { code } => {
                 if code == std.os.EINTR { continue }
                 return -1
@@ -919,7 +939,7 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
         if s.q.full { s.dead = true }
         if s.dead { return -1 }
         let packet = false
-        for i in 0..s.udps.len() { packet = packet || p.items[3 + i].revents != 0 }
+        for i in 0..s.sockets() { packet = packet || p.items[3 + i].revents != 0 }
         let ready = (if s.q.is_empty() { 0 } else { HAS_INPUT }) | (if packet { HAS_PACKET } else { 0 }) | (if p.items[2].revents != 0 { QUIT } else { 0 })
         if ready != 0 { return ready }
     }

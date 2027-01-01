@@ -582,24 +582,36 @@ pub fn udp_pair() -> (Udp, Udp) needs { Wire } {
     (Udp { fd: fds[0] }, Udp { fd: fds[1] })
 }
 
-/// The TOS byte the kernel puts on what `u` sends.
-priv fn tos_of(u: Udp) -> i32 needs { Os } {
-    let value = std.os.SockValue { bytes: [0; 128] }
-    let len = std.os.SockLen { len: 4 }
-    let _ = std.os.Libc.getsockopt(u.fd, IPPROTO_IP, IP_TOS, mut value, mut len) ?? 0
-    value.load_u32_le(0).to_i32()
-}
-
-test "a peer's socket can be marked again while it is open, and a new one has the mark it is given" {
+test "a peer's socket can be let go while the others go on, and marked again" {
     provide { std.sys.Host, Os } {
         let port: u16 = 47_312
         let s = Session.new(0)
-        let (.Some(a), .Some(b)) = (s.connect(addr("127.0.0.2"), port, 46), s.connect(addr("127.0.0.3"), port, 0)) else { assert false }
-        assert tos_of(a) == 0xb8 && tos_of(b) == 0
-        // Only the socket marked changes.
+        let (.Some(a), .Some(b), .Some(c)) = (s.connect(addr("127.0.0.2"), port, 46), s.connect(addr("127.0.0.3"), port, 46), s.connect(addr("127.0.0.4"), port, 0)) else { assert false }
+        assert s.sockets() == 3 && a.dscp() == 46 && b.dscp() == 46 && c.dscp() == 0
+        // A new value reaches a socket that is open already, and only that one.
         a.mark(10)
-        b.mark(63)
-        assert tos_of(a) == 0x28 && tos_of(b) == 0xfc
+        c.mark(63)
+        assert a.dscp() == 10 && b.dscp() == 46 && c.dscp() == 63
+        s.disconnect(b)
+        assert s.udps == [a.fd, c.fd]
+        // The rest still hear their own peer, and the address of the one let go can be taken again.
+        share_port(s.udps, true)
+        let from_a = peer_socket("127.0.0.2", port)
+        let _ = std.os.Libc.write(from_a, b"a") ?? 0
+        let buf: [u8; 8] = [0; 8]
+        assert a.recv(mut buf) == 1 && buf[0] == 'a' && c.recv(mut buf) == 0
+        share_port(s.udps, false)
+        let again = s.connect(addr("127.0.0.3"), port, 0)
+        assert again.is_some() && s.udps.len() == 3
+        // The port is ours until the last one goes.
+        s.disconnect(a)
+        s.disconnect(c)
+        assert (again ?? Udp.none()).recv(mut buf) == 0
+        let second = Session.new(0)
+        assert second.connect(addr("127.0.0.5"), port, 0).is_none()
         s.close()
+        close_fd(from_a)
+        assert second.connect(addr("127.0.0.5"), port, 0).is_some()
+        second.close()
     }
 }

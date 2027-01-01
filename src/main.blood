@@ -186,10 +186,26 @@ priv fn resolved(file: Option<str>, words: Vec<str>) -> (config.Settings, Vec<st
     (cfg, l.warnings.clone())
 }
 
+/// `resolved`, or why it failed, in the words `hyprvein config` would use: what a reload finds.
+priv fn resolve(file: Option<str>, words: Vec<str>) -> Look needs { std.sys.Fs, std.sys.Env } {
+    try {
+        let (cfg, warnings) = resolved(file, words)?
+        Look { found: .Settings(cfg), warnings }
+    } catch {
+        Failed { why } => Look { found: .Wrong(why.clone()), warnings: [] },
+        BadEdge { name } => Look { found: .Wrong(unknown_edge(name)), warnings: [] },
+    }
+}
+
+priv fn unknown_edge(name: str) -> str { "unknown edge: $name (use left, right, top or bottom)" }
+
 priv fn run_share(file: Option<str>, words: Vec<str>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed, BadEdge } {
     let (cfg, warnings) = resolved(file, words)?
     warn(warnings)
-    share(cfg)?
+    let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
+    let first = Look { found: .Settings(cfg.clone()), warnings: warnings.clone() }
+    let reload = Reload { file: file.clone(), words: words.clone(), place, settle: Settle.new(first) }
+    share(cfg, mut reload)?
 }
 
 /// Which file is in use, then what it makes of every setting.
@@ -231,7 +247,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net,
                 1
             },
             BadEdge { name } => {
-                std.sys.Stdio.eprintln("unknown edge: $name (use left, right, top or bottom)")
+                std.sys.Stdio.eprintln(unknown_edge(name))
                 1
             },
         }

@@ -70,6 +70,12 @@ pub struct Node {
     rtt: Vec<u64> = []
 }
 
+/// Run with `cfg`. The hotkey is the sender's, which is where it is used.
+priv fn configure(mut n: Node, cfg: config.Settings) {
+    n.cfg = cfg.clone()
+    n.tx.home = cfg.home
+}
+
 /// The link whose mouse is here.
 priv fn here(n: Node) -> Option<u64> {
     for i in 0..n.links.len() {
@@ -421,7 +427,8 @@ priv fn patience(n: Node) -> i32 {
     } else if n.tx.active || here(n).is_some() {
         (BEAT_US / 1000).to_i32()
     } else {
-        500
+        // Idle: wake in time to look at the config file.
+        (LOOK_US / 1000).to_i32()
     }
 }
 
@@ -453,26 +460,24 @@ priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.
 }
 
 /// Share the mouse and keyboard with each of `cfg.peers` through its edge until Hyprland goes away or we are told to stop.
-priv fn share(cfg: config.Settings) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
+/// `reload` finds out what to do when the config file changes.
+priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
     // Before Hyprland is touched: an unpaired computer fails here.
-    let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
     let links: Vec<Link> = []
-    for p in cfg.peers { links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(place, p.address)? }) }
+    for p in cfg.peers { links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(reload.place, p.address)? }) }
     let s = open(native.EDGES)?
     for i in 0..cfg.peers.len() {
-        let .Some(udp) = s.connect(cfg.peers[i].address, cfg.port, cfg.dscp) else {
-            fail Failed { why: "cannot use UDP port ${cfg.port} with ${links[i].peer} (is hyprvein already running?)" }
-        }
+        let .Some(udp) = s.connect(cfg.peers[i].address, cfg.port, cfg.dscp) else { fail port_taken(cfg.port, links[i].peer) }
         links[i].udp = udp
     }
     // Asked now only to turn on what key capture needs before the first crossing.
     let _ = s.locks()
     let n = Node {
-        cfg: cfg.clone(), s, links
-        tx: Sender { home: cfg.home }
+        s, links
         out: std.bytes.Bytes.with_capacity(wire.MAX_PACKET)
         sealed: std.bytes.Bytes.with_capacity(wire.MAX_PACKET + OVERHEAD)
     }
+    configure(mut n, cfg)
     let (plain, reply) = (std.bytes.Bytes.with_capacity(wire.MAX_PACKET), std.bytes.Bytes.with_capacity(HANDSHAKE))
     let ev = native.Event {}
     let buf: [u8; 1097] = [0; 1097]
@@ -500,5 +505,7 @@ priv fn share(cfg: config.Settings) needs { native.Os, std.sys.Stdio, std.sys.Fs
         }
         while n.s.next(mut ev) { on_local(mut n, ev)? }
         tick(mut n)?
+        // New settings change which edges are armed, so tick again before waiting.
+        if look(mut n, mut reload)? { tick(mut n)? }
     }
 }

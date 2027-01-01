@@ -203,8 +203,8 @@ test "the wait between wakes follows the configured resend, and the beat is not 
     // Nothing unacked: the beat, 100 ms, whatever the resend.
     let quiet = crossing(config.Settings { resend_us: 1_000 }, 0)
     assert patience(quiet) == 100
-    // Not crossing at all.
-    assert patience(idle()) == 500
+    // Not crossing at all: in time to look at the config file.
+    assert patience(idle()) == 250
     // A key release waiting out the repeat window wants a wake at once.
     let held = crossing(config.Settings { resend_us: 50_000 }, 0)
     held.tx.press(native.KEY, 30, true, 0)
