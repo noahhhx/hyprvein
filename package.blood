@@ -1,6 +1,6 @@
 Package {
     name: "hyprvein"
-    version: "0.0.2"
+    version: "0.0.3"
     entry: "hyprvein.main"
     src: "src"
     toolchain: "0.0.28"

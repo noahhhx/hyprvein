@@ -43,7 +43,7 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
 
     ```nix
     inputs.hyprvein = {
-      url = "github:noahhhx/hyprvein/v0.0.2"; # a release tag; leave it out to follow main
+      url = "github:noahhhx/hyprvein/v0.0.3"; # a release tag; leave it out to follow main
       inputs.nixpkgs.follows = "nixpkgs";
     };
     ```
@@ -53,7 +53,7 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
     Elsewhere, with flakes enabled:
 
     ```sh
-    nix profile install github:noahhhx/hyprvein/v0.0.2
+    nix profile install github:noahhhx/hyprvein/v0.0.3
     ```
 
 ## Check the install
