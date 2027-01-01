@@ -1,0 +1,266 @@
+/// hyprvein's settings, read from a TOML file found by the XDG Base Directory rules:
+/// `$XDG_CONFIG_HOME/hyprvein/config.toml` (else `~/.config`), then `hyprvein/config.toml` in each of
+/// `$XDG_CONFIG_DIRS` (else `/etc/xdg`). The first file there is used whole. `examples/config.toml`
+/// lists every setting.
+///
+/// Everything is checked here, once. What `parse` returns can be trusted.
+namespace hyprvein.config
+
+/// A file that cannot be used, said in words fit to show.
+pub struct Problem { why: str }
+
+/// The computer to share with, and the screen edge that leads to it.
+@derive(Copy, Eq)
+pub struct Peer {
+    address: std.sys.Ipv4Addr
+    edge: hyprvein.Edge
+}
+
+/// Every setting, as it is when the file says nothing. Timings are in microseconds, as the
+/// clock counts them.
+@derive(Eq)
+pub struct Settings {
+    peers: Vec<Peer> = []
+    home: hyprvein.chord.Chord = hyprvein.chord.DEFAULT
+    port: u16 = 4343
+    dscp: u8 = 46
+    resend_us: u64 = 10_000
+    return_us: u64 = 500_000
+    offline_us: u64 = 3_000_000
+    spin: bool = false
+    stats: bool = false
+}
+
+// Reading. A `Table` is one TOML table being read: each reader notes the key it took, so what
+// is left over at `done` is what we don't know.
+
+priv struct Table {
+    v: toml.Value
+    /// The dotted name to show, empty for the top of the file.
+    path: str
+    used: Vec<str> = []
+}
+
+priv fn Table.name(t: Table, key: str) -> str {
+    if t.path.is_empty() { key.clone() } else { "${t.path}.$key" }
+}
+
+priv fn Table.take(mut t: Table, key: str) -> Option<toml.Value> {
+    t.used.push(key.clone())
+    t.v.get(key)
+}
+
+/// What a value is, for saying what it was instead.
+priv fn describe(v: toml.Value) -> str {
+    match v {
+        .Str(s) => "\"$s\"",
+        .Int(n) => "$n",
+        .Float(_) => "a fraction",
+        .Bool(b) => if b { "true" } else { "false" },
+        .DateTime { raw, .. } => raw.clone(),
+        .Array(_) => "a list",
+        .Table(_) => "a table",
+    }
+}
+
+priv fn Table.wrong(t: Table, key: str, wanted: str, got: toml.Value) -> Problem {
+    Problem { why: "${t.name(key)} must be $wanted, not ${describe(got)}" }
+}
+
+/// A whole number from `lo` to `hi`.
+priv fn Table.int(mut t: Table, key: str, lo: i64, hi: i64) -> Option<i64> fails { Problem } {
+    let .Some(v) = t.take(key) else { return .None }
+    let .Int(n) = v else { fail t.wrong(key, "a whole number", v) }
+    if n < lo || n > hi { fail Problem { why: "${t.name(key)} must be $lo to $hi, not $n" } }
+    .Some(n)
+}
+
+priv fn Table.flag(mut t: Table, key: str) -> Option<bool> fails { Problem } {
+    let .Some(v) = t.take(key) else { return .None }
+    let .Bool(b) = v else { fail t.wrong(key, "true or false", v) }
+    .Some(b)
+}
+
+priv fn Table.text(mut t: Table, key: str) -> Option<str> fails { Problem } {
+    let .Some(v) = t.take(key) else { return .None }
+    let .Str(s) = v else { fail t.wrong(key, "text in quotes", v) }
+    .Some(s.clone())
+}
+
+/// A table inside this one, such as `[network]`.
+priv fn Table.sub(mut t: Table, key: str) -> Option<Table> fails { Problem } {
+    let .Some(v) = t.take(key) else { return .None }
+    let .Table(_) = v else { fail t.wrong(key, "a table like [${t.name(key)}]", v) }
+    .Some(Table { v, path: t.name(key) })
+}
+
+/// Fail on any key that no reader took.
+priv fn Table.done(t: Table) fails { Problem } {
+    let .Table(entries) = t.v else { return }
+    for e in entries {
+        if t.used.contains(e.key) { continue }
+        let what = if e.value is .Table(_) { "table" } else { "setting" }
+        fail Problem { why: "unknown $what ${t.name(e.key)}" }
+    }
+}
+
+priv fn peer_of(mut t: Table) -> Peer fails { Problem } {
+    let at = t.text("address")?
+    let edge = t.text("edge")?
+    t.done()?
+    let .Some(a) = at else { fail Problem { why: "${t.name("address")} is required: the computer's IP address, like \"192.168.1.20\"" } }
+    let .Some(e) = edge else { fail Problem { why: "${t.name("edge")} is required: left, right, top or bottom" } }
+    let address = std.sys.Ipv4Addr.parse(a) catch {
+        _ => fail Problem { why: "${t.name("address")} must be four numbers, like \"192.168.1.20\", not \"$a\"" }
+    }
+    let edge = hyprvein.Edge.parse(e) catch {
+        _ => fail Problem { why: "${t.name("edge")} must be left, right, top or bottom, not \"$e\"" }
+    }
+    Peer { address, edge }
+}
+
+/// The `[[peers]]`, of which there can be one for now.
+priv fn peers_of(mut root: Table) -> Vec<Peer> fails { Problem } {
+    let .Some(v) = root.take("peers") else { return [] }
+    let .Array(items) = v else { fail root.wrong("peers", "a list of tables, each written [[peers]]", v) }
+    if items.len() > 1 {
+        fail Problem { why: "peers has ${items.len()} entries, but hyprvein shares with one computer for now: keep one [[peers]]" }
+    }
+    let peers: Vec<Peer> = []
+    for i in 0..items.len() {
+        let name = "peers[$i]"
+        let .Table(_) = items[i] else { fail Problem { why: "$name must be a table, written [[peers]], not ${describe(items[i].clone())}" } }
+        let t = Table { v: items[i].clone(), path: name }
+        peers.push(peer_of(mut t)?)
+    }
+    peers
+}
+
+/// A value from `lo` to `hi` milliseconds as microseconds, if the file has it.
+priv fn Table.millis(mut t: Table, key: str, lo: i64, hi: i64) -> Option<u64> fails { Problem } {
+    match t.int(key, lo, hi)? {
+        .Some(n) => .Some(n.to_u64() * 1000),
+        .None => .None,
+    }
+}
+
+/// The settings the text of a config file says, and the defaults for what it leaves out.
+pub fn parse(text: str) -> Settings fails { Problem } {
+    let doc = toml.parse(text) catch { e => fail Problem { why: "line ${e.line}, column ${e.col}: ${e.msg}" } }
+    let s = Settings {}
+    let root = Table { v: doc, path: "" }
+    s.peers = peers_of(mut root)?
+    if root.sub("keys")? is .Some(keys) {
+        if keys.text("release")? is .Some(r) {
+            s.home = hyprvein.chord.parse(r) catch { hyprvein.chord.Bad { why } => fail Problem { why: "keys.release $why" } }
+        }
+        keys.done()?
+    }
+    if root.sub("network")? is .Some(net) {
+        if net.int("port", 1, 65535)? is .Some(n) { s.port = n.to_u16() }
+        if net.int("dscp", 0, 63)? is .Some(n) { s.dscp = n.to_u8() }
+        net.done()?
+    }
+    if root.sub("timeouts")? is .Some(timeouts) {
+        if timeouts.millis("resend_ms", 1, 50)? is .Some(us) { s.resend_us = us }
+        if timeouts.millis("return_ms", 250, 60_000)? is .Some(us) { s.return_us = us }
+        if timeouts.millis("offline_ms", 2000, 60_000)? is .Some(us) { s.offline_us = us }
+        timeouts.done()?
+    }
+    if root.sub("performance")? is .Some(perf) {
+        if perf.flag("spin")? is .Some(b) { s.spin = b }
+        perf.done()?
+    }
+    if root.sub("log")? is .Some(log) {
+        if log.flag("stats")? is .Some(b) { s.stats = b }
+        log.done()?
+    }
+    root.done()?
+    if s.return_us >= s.offline_us {
+        fail Problem { why: "timeouts.return_ms (${s.return_us / 1000}) must be less than timeouts.offline_ms (${s.offline_us / 1000})" }
+    }
+    s
+}
+
+/// The settings as a file that `parse` reads back to the same.
+pub fn render(s: Settings) -> str {
+    let out = ""
+    for p in s.peers {
+        out.push("[[peers]]\naddress = \"${p.address.text()}\"\nedge = \"${p.edge.name()}\"\n\n")
+    }
+    out.push("[keys]\nrelease = \"${s.home.text()}\"\n\n")
+    out.push("[network]\nport = ${s.port}\ndscp = ${s.dscp}\n\n")
+    out.push("[timeouts]\nresend_ms = ${s.resend_us / 1000}\nreturn_ms = ${s.return_us / 1000}\noffline_ms = ${s.offline_us / 1000}\n\n")
+    out.push("[performance]\nspin = ${s.spin}\n\n")
+    out.push("[log]\nstats = ${s.stats}\n")
+    out
+}
+
+// Finding the file.
+
+priv const FILE: str = "hyprvein/config.toml"
+
+/// The files to try, first to last, for these values of `$XDG_CONFIG_HOME`, `$HOME` and
+/// `$XDG_CONFIG_DIRS`. An unset or empty value means its default, and a relative path is ignored.
+pub fn paths(xdg_home: Option<str>, home: Option<str>, xdg_dirs: Option<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if xdg_home is .Some(x) && x.starts_with("/") {
+        out.push(std.path.join(x, FILE))
+    } else if home is .Some(h) && h.starts_with("/") {
+        out.push(std.path.join(std.path.join(h, ".config"), FILE))
+    }
+    let dirs = xdg_dirs ?? ""
+    let list = if dirs.is_empty() { "/etc/xdg" } else { dirs }
+    for d in list.split(":") {
+        if d.starts_with("/") { out.push(std.path.join(d, FILE)) }
+    }
+    out
+}
+
+/// The files to try in this process.
+pub fn here() -> Vec<str> needs { std.sys.Env } {
+    paths(std.sys.Env.var("XDG_CONFIG_HOME"), std.sys.Env.var("HOME"), std.sys.Env.var("XDG_CONFIG_DIRS"))
+}
+
+/// What `find` came upon.
+pub struct Loaded {
+    /// The file the settings came from, if there was one.
+    path: Option<str> = .None
+    /// The file, or else where one would go.
+    wanted: str
+    settings: Settings = Settings {}
+    /// Files that were there but unreadable, and so skipped.
+    warnings: Vec<str> = []
+}
+
+priv fn parse_in(path: str, text: str) -> Settings fails { Problem } {
+    parse(text) catch { p => fail Problem { why: "$path: ${p.why}" } }
+}
+
+/// The settings in the file at `path`, which must be there and readable.
+pub fn read(path: str) -> Settings needs { std.sys.Fs } fails { Problem } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Problem { why: "$path: cannot be read (${kind.message()})" },
+        std.Malformed { at } => fail Problem { why: "$path: is not text: bad byte at $at" },
+    }
+    parse_in(path, text)?
+}
+
+/// The settings from the first of `candidates` that is there, or the defaults. A file that is
+/// not there is skipped, and so is one that cannot be read, with a warning. One that reads but is
+/// wrong is an error.
+pub fn find(candidates: Vec<str>) -> Loaded needs { std.sys.Fs } fails { Problem } {
+    let warnings: Vec<str> = []
+    for path in candidates {
+        let text = std.sys.Fs.read_text(path) catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .NotFound | .NotDir) { warnings.push("ignoring $path: cannot be read (${kind.message()})") }
+                continue
+            },
+            std.Malformed { at } => fail Problem { why: "$path: is not text: bad byte at $at" },
+        }
+        return Loaded { path: .Some(path.clone()), wanted: path.clone(), settings: parse_in(path, text)?, warnings }
+    }
+    let wanted = candidates.get_cloned(0) ?? "hyprvein/config.toml in your XDG_CONFIG_HOME"
+    Loaded { wanted, warnings }
+}

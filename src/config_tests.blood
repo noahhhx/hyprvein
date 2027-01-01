@@ -1,0 +1,324 @@
+namespace hyprvein.config
+
+priv const PEER: str = """
+    [[peers]]
+    address = "192.168.1.20"
+    edge = "right"
+    """
+
+priv fn ip(s: str) -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.parse(s) ?? std.sys.Ipv4Addr.UNSPECIFIED }
+
+priv fn peer() -> Peer { Peer { address: ip("192.168.1.20"), edge: .Right } }
+
+/// What is wrong with `text`, or nothing if it is fine.
+priv fn why(text: str) -> str {
+    match try parse(text) {
+        .Err(p) => p.why.clone()
+        .Ok(_) => ""
+    }
+}
+
+priv fn both(a: str, b: str) -> Vec<str> { [a.clone(), b.clone()] }
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) ?? ()
+}
+
+test "an empty file is every default" {
+    let s = parse("")?
+    assert s == Settings {}
+    assert s.peers.is_empty()
+    assert s.home == hyprvein.chord.DEFAULT
+    assert s.port == 4343 && s.dscp == 46
+    assert s.resend_us == 10_000 && s.return_us == 500_000 && s.offline_us == 3_000_000
+    assert !s.spin && !s.stats
+}
+
+test "the smallest useful file names a peer and leaves the rest alone" {
+    let s = parse(PEER)?
+    assert s.peers == [peer()]
+    assert Settings { peers: [peer()] } == s
+}
+
+test "every setting can be set" {
+    let s = parse("""
+        [[peers]]
+        address = "10.0.0.7"
+        edge = "bottom"
+
+        [keys]
+        release = "ctrl + alt + Q"
+
+        [network]
+        port = 5000
+        dscp = 0
+
+        [timeouts]
+        resend_ms = 1
+        return_ms = 250
+        offline_ms = 2000
+
+        [performance]
+        spin = true
+
+        [log]
+        stats = true
+        """)?
+    assert s.peers == [Peer { address: ip("10.0.0.7"), edge: .Bottom }]
+    assert s.home == hyprvein.chord.parse("CTRL + ALT + Q")?
+    assert s.port == 5000 && s.dscp == 0
+    assert s.resend_us == 1000 && s.return_us == 250_000 && s.offline_us == 2_000_000
+    assert s.spin && s.stats
+}
+
+test "the limits of every range are allowed" {
+    let s = parse("[network]\nport = 65535\ndscp = 63\n[timeouts]\nresend_ms = 50\nreturn_ms = 1999\noffline_ms = 2000\n")?
+    assert s.port == 65535 && s.dscp == 63 && s.resend_us == 50_000
+    let top = parse("[timeouts]\nreturn_ms = 59999\noffline_ms = 60000\n")?
+    assert top.return_us == 59_999_000 && top.offline_us == 60_000_000
+    assert parse("[network]\nport = 1\n")?.port == 1
+}
+
+test "a syntax error says where" {
+    assert why("[network]\nport = = 3\n").contains("line 2, column")
+    assert why("[network\nport = 3\n").contains("line 1")
+    assert why("[network]\nport = 1\nport = 2\n").contains("line 3")
+}
+
+test "an unknown table or setting is named with its dotted key" {
+    assert why("[nework]\nport = 1\n") == "unknown table nework"
+    assert why("[network]\nprot = 1\n") == "unknown setting network.prot"
+    assert why("port = 1\n") == "unknown setting port"
+    assert why("[keys]\nrelease = \"F12\"\nextra = 1\n") == "unknown setting keys.extra"
+    assert why("[network.inner]\nport = 1\n") == "unknown table network.inner"
+    assert why("[log]\nstats = true\nverbose = true\n") == "unknown setting log.verbose"
+    assert why("${PEER}\ncolour = \"red\"\n") == "unknown setting peers[0].colour"
+}
+
+test "a value of the wrong type says what it was" {
+    assert why("[network]\nport = \"4343\"\n") == "network.port must be a whole number, not \"4343\""
+    assert why("[network]\nport = 4343.5\n") == "network.port must be a whole number, not a fraction"
+    assert why("[network]\ndscp = true\n") == "network.dscp must be a whole number, not true"
+    assert why("[timeouts]\nresend_ms = [1]\n") == "timeouts.resend_ms must be a whole number, not a list"
+    assert why("[performance]\nspin = 1\n") == "performance.spin must be true or false, not 1"
+    assert why("[log]\nstats = \"yes\"\n") == "log.stats must be true or false, not \"yes\""
+    assert why("[keys]\nrelease = 3\n") == "keys.release must be text in quotes, not 3"
+    assert why("network = 3\n") == "network must be a table like [network], not 3"
+    assert why("peers = 3\n").contains("peers must be a list of tables")
+    assert why("peers = [3]\n").contains("peers[0] must be a table")
+    assert why("[[peers]]\naddress = 1\nedge = \"left\"\n") == "peers[0].address must be text in quotes, not 1"
+}
+
+test "a number out of range says the range and the number" {
+    assert why("[network]\nport = 0\n") == "network.port must be 1 to 65535, not 0"
+    assert why("[network]\nport = 65536\n") == "network.port must be 1 to 65535, not 65536"
+    assert why("[network]\nport = -1\n") == "network.port must be 1 to 65535, not -1"
+    assert why("[network]\ndscp = 64\n") == "network.dscp must be 0 to 63, not 64"
+    assert why("[timeouts]\nresend_ms = 0\n") == "timeouts.resend_ms must be 1 to 50, not 0"
+    assert why("[timeouts]\nresend_ms = 51\n") == "timeouts.resend_ms must be 1 to 50, not 51"
+    assert why("[timeouts]\nreturn_ms = 249\n") == "timeouts.return_ms must be 250 to 60000, not 249"
+    assert why("[timeouts]\nreturn_ms = 60001\n") == "timeouts.return_ms must be 250 to 60000, not 60001"
+    assert why("[timeouts]\noffline_ms = 1999\n") == "timeouts.offline_ms must be 2000 to 60000, not 1999"
+    assert why("[timeouts]\noffline_ms = 60001\n") == "timeouts.offline_ms must be 2000 to 60000, not 60001"
+}
+
+test "a number too big to narrow is refused, not wrapped into range" {
+    // 2^32 + 4343 would be 4343 as a u32, and 2^64 + 1 would be 1 as a u64.
+    assert why("[network]\nport = 4294971639\n").contains("network.port must be 1 to 65535")
+    assert why("[network]\ndscp = 4294967341\n").contains("network.dscp must be 0 to 63")
+    assert why("[timeouts]\nresend_ms = 9223372036854775807\n").contains("timeouts.resend_ms must be 1 to 50")
+}
+
+test "the return timeout must be shorter than the offline one, counting the default of the other" {
+    assert why("[timeouts]\nreturn_ms = 3000\noffline_ms = 3000\n") == "timeouts.return_ms (3000) must be less than timeouts.offline_ms (3000)"
+    assert why("[timeouts]\nreturn_ms = 5000\n") == "timeouts.return_ms (5000) must be less than timeouts.offline_ms (3000)"
+    assert why("[timeouts]\noffline_ms = 2000\nreturn_ms = 2000\n").contains("must be less than")
+    assert why("[timeouts]\nreturn_ms = 2999\n") == ""
+    assert why("[timeouts]\noffline_ms = 2000\n") == ""
+}
+
+test "a peer needs an address and an edge, both well formed" {
+    assert why("[[peers]]\nedge = \"left\"\n") == "peers[0].address is required: the computer's IP address, like \"192.168.1.20\""
+    assert why("[[peers]]\naddress = \"192.168.1.20\"\n") == "peers[0].edge is required: left, right, top or bottom"
+    assert why("[[peers]]\naddress = \"192.168.1.20\"\nedge = \"up\"\n") == "peers[0].edge must be left, right, top or bottom, not \"up\""
+    assert why("[[peers]]\naddress = \"192.168.1\"\nedge = \"left\"\n").contains("peers[0].address must be four numbers")
+    assert why("[[peers]]\naddress = \"kitchen.local\"\nedge = \"left\"\n").contains("peers[0].address must be four numbers")
+    let all: Vec<str> = ["left", "right", "top", "bottom"]
+    for e in all { assert why("[[peers]]\naddress = \"1.2.3.4\"\nedge = \"$e\"\n") == "" }
+}
+
+test "more than one peer is refused with the reason" {
+    let two = "${PEER}\n${PEER}"
+    assert why(two).contains("shares with one computer for now")
+    assert why(two).contains("peers has 2 entries")
+}
+
+test "a release chord that cannot work is refused under its setting's name" {
+    assert why("[keys]\nrelease = \"CTRL + SUPER\"\n").contains("keys.release must end with a key")
+    assert why("[keys]\nrelease = \"\"\n").contains("keys.release is empty")
+    assert why("[keys]\nrelease = \"CTRL + Bogus\"\n").contains("keys.release ends with \"Bogus\"")
+    assert why("[keys]\nrelease = \"CTRL + CTRL + Q\"\n") == "keys.release names CTRL twice"
+}
+
+test "the first problem is the one reported" {
+    assert why("[network]\nport = 0\ndscp = 99\n") == "network.port must be 1 to 65535, not 0"
+}
+
+test "rendered settings read back the same" {
+    let plain = Settings {}
+    assert parse(render(plain))? == plain
+    let custom = Settings {
+        peers: [Peer { address: ip("10.1.2.3"), edge: .Top }]
+        home: hyprvein.chord.parse("SHIFT + ALT + F12")?
+        port: 1
+        dscp: 63
+        resend_us: 50_000
+        return_us: 1_999_000
+        offline_us: 60_000_000
+        spin: true
+        stats: true
+    }
+    assert parse(render(custom))? == custom
+    for e in [hyprvein.Edge.Left, .Right, .Top, .Bottom] {
+        let one = Settings { peers: [Peer { address: ip("192.168.1.20"), edge: e }] }
+        assert parse(render(one))? == one
+    }
+}
+
+test "rendered text shows every setting" {
+    let text = render(Settings { peers: [peer()] })
+    assert text.contains("address = \"192.168.1.20\"")
+    assert text.contains("edge = \"right\"")
+    assert text.contains("release = \"CTRL + SUPER + Escape\"")
+    assert text.contains("port = 4343") && text.contains("dscp = 46")
+    assert text.contains("resend_ms = 10") && text.contains("return_ms = 500") && text.contains("offline_ms = 3000")
+    assert text.contains("spin = false") && text.contains("stats = false")
+}
+
+test "the shipped example is the defaults plus its peer" {
+    provide { std.sys.Host } {
+        let s = read("examples/config.toml")?
+        assert s == Settings { peers: [peer()] }
+    }
+}
+
+priv fn user() -> str { "/home/me/.config/hyprvein/config.toml" }
+
+priv fn etc() -> str { "/etc/xdg/hyprvein/config.toml" }
+
+test "the files to try follow the XDG rules" {
+    let home: Option<str> = .Some("/home/me")
+    // Unset, empty, or relative means the default.
+    assert paths(.None, home, .None) == [user(), etc()]
+    assert paths(.Some(""), home, .Some("")) == [user(), etc()]
+    assert paths(.Some("relative/dir"), home, .Some("also/relative")) == [user()]
+    // A set, absolute XDG_CONFIG_HOME replaces $HOME/.config and ignores HOME.
+    assert paths(.Some("/xdg"), home, .None) == ["/xdg/hyprvein/config.toml", etc()]
+    assert paths(.Some("/xdg"), .None, .None) == ["/xdg/hyprvein/config.toml", etc()]
+    // Each directory of XDG_CONFIG_DIRS in order; blank and relative entries are skipped.
+    assert paths(.None, home, .Some("/a:/b/c")) == [user(), "/a/hyprvein/config.toml", "/b/c/hyprvein/config.toml"]
+    assert paths(.None, home, .Some(":/a::rel:/b:")) == [user(), "/a/hyprvein/config.toml", "/b/hyprvein/config.toml"]
+    assert paths(.Some("/x"), home, .Some("/a")) == ["/x/hyprvein/config.toml", "/a/hyprvein/config.toml"]
+    // No HOME and no XDG_CONFIG_HOME: only the system directories.
+    assert paths(.None, .None, .None) == [etc()]
+    assert paths(.None, .Some(""), .None) == [etc()]
+    assert paths(.None, .Some("rel"), .None) == [etc()]
+    assert paths(.None, .None, .Some("rel")).is_empty()
+}
+
+test "the first file there is used whole, without merging" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let (a, b) = (t.join("a/hyprvein")?, t.join("b/hyprvein")?)
+        std.sys.Fs.make_dir_all(a)?
+        std.sys.Fs.make_dir_all(b)?
+        write(std.path.join(a, "config.toml"), "[network]\nport = 5000\n")
+        write(std.path.join(b, "config.toml"), "${PEER}\n[network]\nport = 6000\ndscp = 10\n")
+        let found = find([t.join("none/hyprvein/config.toml")?, std.path.join(a, "config.toml"), std.path.join(b, "config.toml")])?
+        assert found.path == Option.Some(std.path.join(a, "config.toml"))
+        assert found.settings.port == 5000
+        // Nothing from the later file shows through.
+        assert found.settings.dscp == 46 && found.settings.peers.is_empty()
+        assert found.warnings.is_empty()
+    }
+}
+
+test "no file at all means the defaults, and says where one would go" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let one = t.join("one/hyprvein/config.toml")?
+        // A parent that is a file is just as absent.
+        write(t.join("file")?, "x")
+        let found = find([one.clone(), std.path.join(t.join("file")?, "hyprvein/config.toml")])?
+        assert found.path.is_none() && found.wanted == one
+        assert found.settings == Settings {}
+        assert found.warnings.is_empty()
+        assert find([])?.path.is_none()
+    }
+}
+
+test "a file that cannot be read is skipped with a warning, and the next one is tried" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        // A directory where the file should be cannot be read.
+        let bad = t.join("a/hyprvein/config.toml")?
+        std.sys.Fs.make_dir_all(bad)?
+        let good = t.join("b/hyprvein/config.toml")?
+        std.sys.Fs.make_dir_all(std.path.parent(good)?)?
+        write(good, "[network]\nport = 7000\n")
+        let found = find(both(bad, good))?
+        assert found.settings.port == 7000 && found.path == Option.Some(good.clone())
+        assert found.warnings.len() == 1 && found.warnings[0].starts_with("ignoring $bad: cannot be read")
+    }
+}
+
+test "a file that reads but is wrong is an error naming the file, never skipped" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let bad = t.join("a/config.toml")?
+        std.sys.Fs.make_dir_all(std.path.parent(bad)?)?
+        let good = t.join("b/config.toml")?
+        std.sys.Fs.make_dir_all(std.path.parent(good)?)?
+        write(bad, "[network]\nprot = 1\n")
+        write(good, "")
+        let r = try find(both(bad, good))
+        assert r.is_err()
+        let e = match r {
+            .Err(p) => p.why.clone()
+            .Ok(_) => ""
+        }
+        assert e == "$bad: unknown setting network.prot"
+        write(bad, "[network\n")
+        assert (try find(both(bad, good))).is_err()
+        // Bytes that are not text are wrong, not unreadable.
+        std.sys.Fs.write(bad, [0xffu8, 0xfe])?
+        let r2 = try find(both(bad, good))
+        assert r2.is_err()
+    }
+}
+
+test "a named file must be there, readable and valid" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let f = t.join("mine.toml")?
+        assert (try read(f)).is_err()
+        write(f, PEER)
+        assert read(f)?.peers == [peer()]
+        write(f, "[log]\nstats = 5\n")
+        let r = try read(f)
+        let e = match r {
+            .Err(p) => p.why.clone()
+            .Ok(_) => ""
+        }
+        assert e == "$f: log.stats must be true or false, not 5"
+        // A directory cannot be read as a file.
+        let dir = t.join("dir")?
+        std.sys.Fs.make_dir_all(dir)?
+        assert (try read(dir)).is_err()
+    }
+}
