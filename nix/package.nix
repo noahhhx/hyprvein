@@ -53,6 +53,7 @@ stdenv.mkDerivation {
       ../package.blood
       ../package.lock
       ../src
+      ../examples
       ../LICENSE
     ];
   };
@@ -87,6 +88,7 @@ stdenv.mkDerivation {
     runHook preInstall
     install -Dm755 hyprvein $out/bin/hyprvein
     install -Dm644 LICENSE $out/share/doc/hyprvein/copyright
+    install -Dm644 examples/config.toml $out/share/doc/hyprvein/examples/config.toml
     runHook postInstall
   '';
 

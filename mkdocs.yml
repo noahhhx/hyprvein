@@ -50,10 +50,12 @@ nav:
   - Home: index.md
   - Install: install.md
   - Usage: usage.md
+  - Configuration: config.md
   - Design:
       - design/index.md
       - Crossing screens: design/crossing.md
       - Security: design/security.md
+      - Configuration format: design/config.md
       - Latency: design/latency.md
       - Hyprland notes: design/hyprland.md
       - Wayland and EI: design/wayland.md

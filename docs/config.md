@@ -1,0 +1,59 @@
+# Configuration
+
+hyprvein reads its settings from `~/.config/hyprvein/config.toml`. The smallest useful file names the other computer and the edge that leads to it:
+
+```toml
+[[peers]]
+address = "192.168.1.20"
+edge = "right"
+```
+
+Then `hyprvein pair` and `hyprvein share` need no arguments.
+
+hyprvein reads the file once, at start. Restart it after a change.
+
+## Check the file
+
+```sh
+hyprvein config
+```
+
+This prints the file in use and every setting, defaults included. A misspelled name or a bad value is an error, and the message names the setting.
+
+## Settings
+
+This example has every setting. All the values are the defaults, except for `[[peers]]`, which has none.
+
+```toml
+--8<-- "examples/config.toml"
+```
+
+### Keys for `release`
+
+Write modifiers first and one key last, joined with `+`, as in a Hyprland bind. Case doesn't matter. A single key with no modifier also works, for example `release = "Pause"`. That key then never reaches the other computer.
+
+Letters and digits are written as they are. The other names follow the keyboard: `Escape`, `Tab`, `Space`, `Return`, `Pause`, `Scroll_Lock`, `F1` to `F24`, and so on.
+
+Names go by the key's place on a US keyboard, whatever your layout. On a French keyboard, `Q` is the key that types `a`.
+
+## Where the file can be
+
+hyprvein follows the [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir/latest/). It uses the first of these that it finds:
+
+1. `$XDG_CONFIG_HOME/hyprvein/config.toml`. The default directory is `~/.config`.
+2. `hyprvein/config.toml` in each directory of `$XDG_CONFIG_DIRS`, in order. The default is `/etc/xdg`.
+
+It doesn't merge files. A file in your home directory replaces a system one entirely.
+
+To use another file, name it: `hyprvein --config FILE share`.
+
+Keys and pairings are not settings. hyprvein writes them itself, to `$XDG_STATE_HOME/hyprvein`. You can publish your `config.toml` with your dotfiles, but never that directory.
+
+## Command line
+
+Words on the command line win over the file, for that run only:
+
+```sh
+hyprvein share left 192.168.1.30   # instead of [[peers]]
+hyprvein share stats               # as if stats were true
+```
