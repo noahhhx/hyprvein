@@ -27,6 +27,17 @@ test "round trips negative motion and events" {
     assert wire.event(out, 0) == e
 }
 
+test "the event kinds are numbered as they always were, so an older hyprvein reads a newer one" {
+    let kinds = [native.MOTION, native.BUTTON, native.SCROLL, native.SCROLL_STOP, native.KEY, native.LOCKS]
+    let events: Vec<wire.Input> = []
+    for kind in kinds { events.push(wire.Input { kind, code: 0, x: 0, y: 0, a: 0, b: 0 }) }
+    let out = std.bytes.Bytes.new()
+    wire.encode(wire.Head { kind: wire.INPUT, count: kinds.len() }, events, mut out)
+    let sent: Vec<u32> = []
+    for i in 0..kinds.len() { sent.push(std.bytes.load_u32_le(out, wire.HEADER + i * wire.EVENT)) }
+    assert sent == [5, 6, 7, 8, 9, 10]
+}
+
 test "the next packet makes up for lost motion" {
     let s = Sender {}
     let r = Receiver {}
