@@ -406,11 +406,42 @@
   
   
   
+    <li class="md-nav__item">
+      <a href="../config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
     
     
       
         
           
+        
+      
+        
+      
         
       
         
@@ -429,7 +460,7 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
         
           
           <div class="md-nav__link md-nav__container">
@@ -451,14 +482,14 @@
             </a>
             
               
-              <label class="md-nav__link " for="__nav_4" id="__nav_4_label" tabindex="0">
+              <label class="md-nav__link " for="__nav_5" id="__nav_5_label" tabindex="0">
                 <span class="md-nav__icon md-icon"></span>
               </label>
             
           </div>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -533,6 +564,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../design/config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../design/latency/" class="md-nav__link">
         
   
@@ -569,6 +628,34 @@
     
   
     Hyprland notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/wayland/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wayland and EI
   
 
     
@@ -700,9 +787,9 @@
 <ul>
 <li>Hyprland 0.56 or newer on both computers. Check with <code>hyprctl version</code>. Tested with 0.57.2.</li>
 <li>x86_64 Linux.</li>
-<li>UDP port 4343 open on both computers.</li>
+<li>UDP port 4343 open on both computers. You can <a href="../config/">choose another</a>.</li>
 </ul>
-<p>The binary and the .deb also need glibc 2.36, libei 1.0, libwayland-client 1.20, and libxkbcommon 1.10 (1.12.3 for the .deb), or newer. The .deb and Nix install the libraries for you.</p>
+<p>The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for the .deb), or newer. The .deb and Nix install the library for you.</p>
 <h2 id="install-hyprvein">Install hyprvein</h2>
 <div class="tabbed-set tabbed-alternate" data-tabs="1:3"><input checked="checked" id="__tabbed_1_1" name="__tabbed_1" type="radio" /><input id="__tabbed_1_2" name="__tabbed_1" type="radio" /><input id="__tabbed_1_3" name="__tabbed_1" type="radio" /><div class="tabbed-labels"><label for="__tabbed_1_1">Any distribution</label><label for="__tabbed_1_2">Debian and Ubuntu</label><label for="__tabbed_1_3">Nix</label></div>
 <div class="tabbed-content">
@@ -721,13 +808,13 @@ sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> <
 <div class="tabbed-block">
 <p>This builds from source and doesn't use the release files. On NixOS, add the flake as an input:</p>
 <div class="highlight"><pre><span></span><code>inputs<span class="o">.</span><span class="ss">hyprvein</span> <span class="o">=</span> <span class="p">{</span>
-  <span class="ss">url</span> <span class="o">=</span> <span class="s2">"github:noahhhx/hyprvein/v0.0.1"</span><span class="p">;</span> <span class="c1"># a release tag; leave it out to follow main</span>
+  <span class="ss">url</span> <span class="o">=</span> <span class="s2">"github:noahhhx/hyprvein/v0.0.2"</span><span class="p">;</span> <span class="c1"># a release tag; leave it out to follow main</span>
   inputs<span class="o">.</span>nixpkgs<span class="o">.</span><span class="ss">follows</span> <span class="o">=</span> <span class="s2">"nixpkgs"</span><span class="p">;</span>
 <span class="p">};</span>
 </code></pre></div>
 <p>Then add <code>inputs.hyprvein.packages.x86_64-linux.default</code> to <code>environment.systemPackages</code>.</p>
 <p>Elsewhere, with flakes enabled:</p>
-<div class="highlight"><pre><span></span><code>nix<span class="w"> </span>profile<span class="w"> </span>install<span class="w"> </span>github:noahhhx/hyprvein/v0.0.1
+<div class="highlight"><pre><span></span><code>nix<span class="w"> </span>profile<span class="w"> </span>install<span class="w"> </span>github:noahhhx/hyprvein/v0.0.2
 </code></pre></div>
 </div>
 </div>

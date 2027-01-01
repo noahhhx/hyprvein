@@ -324,6 +324,33 @@
       
   
   
+  
+  
+    <li class="md-nav__item">
+      <a href="../../config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
     
   
   
@@ -343,6 +370,10 @@
       
         
       
+        
+      
+        
+      
     
     
     
@@ -351,7 +382,7 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" checked>
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" checked>
         
           
           <div class="md-nav__link md-nav__container">
@@ -373,14 +404,14 @@
             </a>
             
               
-              <label class="md-nav__link " for="__nav_4" id="__nav_4_label" tabindex="0">
+              <label class="md-nav__link " for="__nav_5" id="__nav_5_label" tabindex="0">
                 <span class="md-nav__icon md-icon"></span>
               </label>
             
           </div>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="true">
-          <label class="md-nav__title" for="__nav_4">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_5">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -557,6 +588,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../latency/" class="md-nav__link">
         
   
@@ -593,6 +652,34 @@
     
   
     Hyprland notes
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../wayland/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Wayland and EI
   
 
     
@@ -742,7 +829,7 @@
 
 
 <h1 id="crossing-screens">Crossing screens</h1>
-<p>Both computers use UDP port 4343. Each packet carries one batch of input.</p>
+<p>Both computers use the same UDP port, 4343 unless you change it. Each packet carries one batch of input.</p>
 <h2 id="arriving">Arriving</h2>
 <p>The cursor enters at the same point along the edge, in proportion, so the screens can differ in size.</p>
 <p>Caps Lock and Num Lock cross first. Without Num Lock, the numpad would act as arrow keys.</p>
@@ -757,7 +844,7 @@
 <p>Push the cursor back through the edge, and the computer that shows it tells the other to take over.</p>
 <p>A crossing also ends when you press the hotkey, when Hyprland takes the mouse back, or when hyprvein quits. The other computer then releases every key and button at once, and the cursor lands where it left. If that message is lost, the silence rule below does the same.</p>
 <h2 id="losing-the-other-computer">Losing the other computer</h2>
-<p>After 0.5 seconds of silence, the mouse returns, and held buttons and keys are released. After 3 seconds, the edge stops capturing until the other computer is back.</p>
+<p>After 0.5 seconds of silence, the mouse returns, and held buttons and keys are released. After 3 seconds, the edge stops capturing until the other computer is back. Both times, and the 10 ms above, are <a href="../../config/#settings">settings</a>.</p>
 
 
 

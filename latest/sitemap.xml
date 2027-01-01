@@ -9,6 +9,10 @@
          <lastmod>1980-01-01</lastmod>
     </url>
     <url>
+         <loc>https://noahhhx.github.io/hyprvein/latest/config/</loc>
+         <lastmod>1980-01-01</lastmod>
+    </url>
+    <url>
          <loc>https://noahhhx.github.io/hyprvein/latest/install/</loc>
          <lastmod>1980-01-01</lastmod>
     </url>
@@ -18,6 +22,10 @@
     </url>
     <url>
          <loc>https://noahhhx.github.io/hyprvein/latest/design/</loc>
+         <lastmod>1980-01-01</lastmod>
+    </url>
+    <url>
+         <loc>https://noahhhx.github.io/hyprvein/latest/design/config/</loc>
          <lastmod>1980-01-01</lastmod>
     </url>
     <url>
@@ -34,6 +42,10 @@
     </url>
     <url>
          <loc>https://noahhhx.github.io/hyprvein/latest/design/security/</loc>
+         <lastmod>1980-01-01</lastmod>
+    </url>
+    <url>
+         <loc>https://noahhhx.github.io/hyprvein/latest/design/wayland/</loc>
          <lastmod>1980-01-01</lastmod>
     </url>
 </urlset>
