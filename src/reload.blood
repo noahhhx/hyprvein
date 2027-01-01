@@ -44,7 +44,7 @@ priv fn port_taken(port: u16, peer: str) -> Failed {
 /// that are no longer used are closed.
 ///
 /// A computer is the same computer if its address is, and then it keeps its channel and everything
-/// else, even if its edge changed. Only while nothing crosses: `n.to` and the indices of `links`
+/// else, even if its edge changed. On a new port it must be heard again first. Only while nothing crosses: `n.to` and the indices of `links`
 /// mean nothing otherwise.
 priv fn apply(mut n: Node, new: config.Settings, place: str) needs { native.Os, std.sys.Stdio, std.sys.Fs } fails { Failed } {
     let moved = new.port != n.cfg.port
@@ -55,6 +55,11 @@ priv fn apply(mut n: Node, new: config.Settings, place: str) needs { native.Os, 
         if link_to(n, peer) is .Some(j) {
             let l = n.links[j].clone()
             l.edge = p.edge
+            if moved {
+                // Nothing has been heard on the new port, so the edge waits until something is.
+                l.heard = 0
+                l.greeted = 0
+            }
             links.push(l)
             kept.push(true)
         } else {
