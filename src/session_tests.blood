@@ -394,3 +394,14 @@ test "events cut across reads wait for their rest, on both sockets" {
         let _ = Wire.close(ei[1])
     }
 }
+
+test "opening fails, rather than hangs, when the compositor has hung up" {
+    provide { std.sys.Host, Wire, Os } {
+        let wl: [i32; 2] = [0; 2]
+        let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut wl)?
+        let _ = Wire.close(wl[1])
+        let env = std.sys.EnvMap.from([("WAYLAND_SOCKET", "${wl[0]}")])?
+        let s = provide { std.sys.Env.Fixed(move env) } { open(1) }
+        assert s.is_none()
+    }
+}

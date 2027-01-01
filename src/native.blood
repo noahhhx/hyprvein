@@ -300,8 +300,8 @@ priv fn Session.flush_all(mut s: Session) -> bool needs { Os } {
             std.os.Errno { code } => if code == std.os.EINTR { 0 } else { -1 },
         }
         if n < 0 { return false }
-        // Hung up or failed rather than writable.
-        if n > 0 && p.items[0].revents & POLLOUT == 0 { return false }
+        // Hung up, which poll reports beside writable. The next read finds out why.
+        if n > 0 && p.items[0].revents & (std.os.POLLERR | std.os.POLLHUP) != 0 { return true }
     }
     true
 }
