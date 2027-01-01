@@ -39,7 +39,6 @@ pub struct Sender {
     /// Pressed here before crossing and let go after: our own apps still need the release.
     owed: Vec<Press> = []
     held: Option<Release> = .None
-    /// The last key pressed, and when.
     last: u32 = 0
     last_at: u64 = 0
 }
@@ -133,7 +132,6 @@ pub fn Sender.press(mut s: Sender, kind: u32, code: u32, pressed: bool, at: u64)
 /// Whether the peer may be missing something.
 pub fn Sender.pending(s: Sender) -> bool { s.acked_seq != s.seq || s.events.len() > 0 }
 
-/// Write the next packet to `out`.
 pub fn Sender.packet(mut s: Sender, want_ack: bool, mut out: std.bytes.Bytes) {
     s.seq += 1
     let total = s.events.len()
@@ -167,7 +165,6 @@ pub struct Receiver {
     applied: u32 = 0
     x: i64 = 0
     y: i64 = 0
-    /// Buttons and keys the peer is holding here.
     held: Vec<Press> = []
 }
 

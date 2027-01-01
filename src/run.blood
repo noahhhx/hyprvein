@@ -9,11 +9,9 @@ priv const HELLO_US: u64 = 1_000_000
 /// Datagrams handled per wake, so a flood cannot starve local input and `tick`.
 priv const BURST: u64 = 64
 
-/// A computer we share with, and everything that is its alone.
 pub struct Link {
     /// The edge that leads to it. No other link has the same one.
     edge: Edge
-    /// As written in the `peers` file.
     peer: str
     udp: native.Udp = native.Udp.none()
     /// Everything on the network to or from it goes through this: sealed going out, opened coming in.
@@ -27,7 +25,6 @@ pub struct Link {
     heard: u64 = 0
     /// Last input packet for the current crossing from it.
     fed: u64 = 0
-    /// It wants an ack once its input is applied.
     owe_ack: bool = false
     greeted: u64 = 0
 }
@@ -62,7 +59,6 @@ pub struct Node {
     sent: u64 = 0
     dirty: bool = false
     out: std.bytes.Bytes
-    /// What `out` becomes once sealed, and what goes on the wire.
     sealed: std.bytes.Bytes
     ops: Vec<wire.Input> = []
     /// Our Caps Lock and Num Lock when the cursor left.
@@ -84,10 +80,8 @@ priv fn here(n: Node) -> Option<u64> {
     .None
 }
 
-/// Where link `i`'s barrier is, once it is placed.
 priv fn span_of(n: Node, i: u64) -> Option<Span> { n.spans[n.links[i].edge.code().to_u64()] }
 
-/// The link on the edge with this code.
 priv fn link_at(n: Node, edge: u32) -> Option<u64> {
     for i in 0..n.links.len() {
         if n.links[i].edge.code() == edge { return .Some(i) }
@@ -95,12 +89,10 @@ priv fn link_at(n: Node, edge: u32) -> Option<u64> {
     .None
 }
 
-/// Say that the cursor crossed, unless the settings ask for quiet.
 priv fn note(n: Node, line: str) needs { std.sys.Stdio } fails { Failed } {
     if n.cfg.crossings { say(line)? }
 }
 
-/// Seal the packet in `n.out` and send it to link `i`. Without a session there is nothing to send under.
 priv fn transmit(mut n: Node, i: u64) needs { native.Os } {
     if n.links[i].chan.seal(n.out, mut n.sealed) { n.links[i].udp.send(n.sealed) }
 }
@@ -110,7 +102,6 @@ priv fn send_head(mut n: Node, i: u64, head: wire.Head) needs { native.Os } {
     transmit(mut n, i)
 }
 
-/// Keep link `i`'s channel stocked with random bytes for its next ephemeral key.
 priv fn restock(mut n: Node, i: u64) needs { std.sys.Random } fails { Failed } {
     if !n.links[i].chan.hungry() { return }
     let bytes = std.sys.Random.bytes(32) catch { _ => fail Failed { why: "cannot get random bytes" } }
@@ -121,7 +112,6 @@ priv fn put(mut n: Node, kind: u32, code: u32, down: bool) needs { native.Os, st
     if kind == native.KEY { n.s.key(code, down) } else { n.s.button(code, down) }
 }
 
-/// Do what the peer asked for.
 priv fn inject(mut n: Node) needs { native.Os, std.sys.Clock } fails { Failed } {
     if n.ops.len() == 0 { return }
     for i in 0..n.ops.len() {
@@ -162,7 +152,6 @@ priv fn settle(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.s
     check(n.s.flush())?
 }
 
-/// Tell the computer our mouse is on that we are done.
 priv fn send_bye(mut n: Node) needs { native.Os } {
     let epoch = n.tx.epoch
     send_head(mut n, n.to, wire.Head { kind: wire.BYE, epoch })
@@ -175,13 +164,11 @@ priv fn land(mut n: Node, i: u64, along: u32) needs { native.Os, std.sys.Clock, 
     settle(mut n)?
 }
 
-/// Tell the peer we are done, then put our cursor just inside the edge that led to it.
 priv fn come_home(mut n: Node, along: u32) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
     send_bye(mut n)
     land(mut n, n.to, along)?
 }
 
-/// End the crossing from link `i`, telling it where the cursor went back.
 priv fn give_back(mut n: Node, i: u64) needs { native.Os, std.sys.Clock } fails { Failed } {
     n.links[i].rx.stop(mut n.ops)
     inject(mut n)?
@@ -323,7 +310,6 @@ priv fn on_packet(mut n: Node, i: u64, data: [u8]) needs { native.Os, std.sys.Cl
     }
 }
 
-/// A datagram from link `i`: its channel opens it, answers it, or drops it.
 priv fn on_datagram(mut n: Node, i: u64, data: [u8], mut plain: std.bytes.Bytes, mut reply: std.bytes.Bytes) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
     restock(mut n, i)?
     let now = native.now_us()
@@ -376,7 +362,6 @@ priv fn reopen(mut n: Node, i: u64, now: u64) needs { native.Os } {
 
 priv fn greeting_due(n: Node, i: u64, now: u64) -> bool { now - n.links[i].greeted >= HELLO_US }
 
-/// Send what is due and notice silence.
 priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
     let now = native.now_us()
     let wall = std.sys.Clock.wall().ns.to_u64()
@@ -470,8 +455,6 @@ priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.
     Channel.new(secret, key)
 }
 
-/// Share the mouse and keyboard with each of `cfg.peers` through its edge until Hyprland goes away or we are told to stop.
-/// `reload` finds out what to do when the config file changes.
 priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
     // Before Hyprland is touched: an unpaired computer fails here.
     let links: Vec<Link> = []

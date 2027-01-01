@@ -50,7 +50,6 @@ priv const IFACES: [Iface; 13] = [
 ]
 /// The versions libei 1.6.0 supports and announces.
 priv const LIBEI: [u32; 13] = [1, 1, 1, 1, 2, 3, 1, 1, 1, 1, 1, 2, 1]
-/// How many events each interface has.
 priv const EVENTS: [u32; 13] = [3, 4, 1, 0, 5, 13, 2, 2, 4, 2, 4, 5, 3]
 
 pub fn Iface.index(i: Iface) -> u64 {
@@ -777,5 +776,4 @@ pub fn Receiver.close(mut r: Receiver, mut tx: std.bytes.Bytes) {
     r.dead = true
 }
 
-/// The regions of device `d`, in the order the server sent them.
 pub fn Receiver.regions(r: Receiver, d: u64) -> [Region] { r.devices[d].regions.view_of() }

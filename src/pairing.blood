@@ -72,7 +72,6 @@ pub fn Pairing.packet(p: Pairing, mut out: std.bytes.Bytes) {
     }
 }
 
-/// The first 32 bytes of `d`, as a key.
 pub fn key_of(d: [u8]) -> [u8; 32] requires d.len() >= 32 {
     let k: [u8; 32] = [0; 32]
     for i in 0..32 { k[i] = d[i] }
@@ -87,7 +86,6 @@ pub fn Pairing.receive(mut p: Pairing, data: [u8]) fails { Aborted } {
     if data.len() != SIZE || data[0] != TYPE { return }
     let flags = data[1]
     let commit = take(data, 2)
-    // Our own packet coming back, or a copy of it.
     if std.crypto.ct_eq(commit, p.commit) { fail Aborted { why: REFLECTED } }
     if p.locked is .Some(first) {
         if !std.crypto.ct_eq(first, commit) { fail Aborted { why: CHANGED } }

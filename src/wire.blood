@@ -77,7 +77,6 @@ pub fn encode(head: Head, events: Vec<Input>, mut out: std.bytes.Bytes) {
     }
 }
 
-/// The header of a well-formed packet, or `.None`.
 pub fn decode(data: [u8]) -> Option<Head> {
     if data.len() < HEADER || std.bytes.load_u32_le(data, 0) != MAGIC { return .None }
     let head = Head {

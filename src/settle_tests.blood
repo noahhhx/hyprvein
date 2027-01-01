@@ -2,7 +2,6 @@ namespace hyprvein
 
 priv fn port(p: u16) -> config.Settings { config.Settings { port: p } }
 
-/// A look that found these settings, and no warnings.
 priv fn found(p: u16) -> Look { Look { found: .Settings(port(p)), warnings: [] } }
 
 priv fn wrong(why: str) -> Look { Look { found: .Wrong(why.clone()), warnings: [] } }
@@ -18,11 +17,9 @@ test "a change is made when two looks in a row agree, and not before" {
 
 test "a file seen half written is ignored, whatever it looked like" {
     let s = Settle.new(found(4343))
-    // Truncated, then written.
     assert s.see(wrong("line 1, column 1: no"), port(4343)).step == .Quiet
     assert s.see(found(5000), port(4343)).step == .Quiet
     assert s.see(found(5000), port(4343)).step == .Change(port(5000))
-    // Written in two halves, each of which is a file.
     let t = Settle.new(found(4343))
     assert t.see(found(5000), port(4343)).step == .Quiet
     assert t.see(found(6000), port(4343)).step == .Quiet
@@ -42,10 +39,8 @@ test "settings equal to those in use are silent, and forget the mistake" {
     let s = Settle.new(found(4343))
     assert s.see(wrong("a: bad"), port(4343)).step == .Quiet
     assert s.see(wrong("a: bad"), port(4343)).step == .Tell("a: bad")
-    // Fixed back to what runs: nothing to do.
     assert s.see(found(4343), port(4343)).step == .Quiet
     assert s.see(found(4343), port(4343)).step == .Quiet
-    // The same mistake again is news again.
     assert s.see(wrong("a: bad"), port(4343)).step == .Quiet
     assert s.see(wrong("a: bad"), port(4343)).step == .Tell("a: bad")
 }
@@ -59,7 +54,6 @@ test "a change that cannot be made is told once and then retried in silence" {
         assert s.see(found(5000), port(4343)).step == .Change(port(5000))
         assert !s.refused("not paired")
     }
-    // Another reason is news.
     assert s.refused("port taken")
 }
 
@@ -78,15 +72,12 @@ priv fn warned(p: u16, w: [str]) -> Look { Look { found: .Settings(port(p)), war
 
 test "a warning is shown once, when it appears, not at every look" {
     let s = Settle.new(warned(4343, ["ignoring /a: cannot be read"]))
-    // Shown at start, so not again.
     assert s.see(warned(4343, ["ignoring /a: cannot be read"]), port(4343)).fresh.is_empty()
     assert s.see(warned(4343, ["ignoring /a: cannot be read"]), port(4343)).fresh.is_empty()
-    // A new one comes up: unsettled at first, and shown when it settles.
     let two = ["ignoring /a: cannot be read", "ignoring /b: cannot be read"]
     assert s.see(warned(4343, two), port(4343)).fresh.is_empty()
     assert s.see(warned(4343, two), port(4343)).fresh == ["ignoring /b: cannot be read"]
     assert s.see(warned(4343, two), port(4343)).fresh.is_empty()
-    // It goes away and comes back: shown again.
     assert s.see(warned(4343, []), port(4343)).fresh.is_empty()
     assert s.see(warned(4343, []), port(4343)).fresh.is_empty()
     assert s.see(warned(4343, ["ignoring /b: cannot be read"]), port(4343)).fresh.is_empty()

@@ -50,7 +50,6 @@ test "the protocol name fits the hash without being hashed" {
 }
 
 priv fn transport_matches(init: Keys, resp: Keys) fails { Bad } {
-    // Message `i` for 2..6: initiator sends the even ones.
     for i in 2..6 {
         let n = (i - 2) / 2
         let (from, to) = if i % 2 == 0 { (init.send, resp.recv) } else { (resp.send, init.recv) }

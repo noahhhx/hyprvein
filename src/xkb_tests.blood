@@ -31,7 +31,6 @@ priv const SHIFT: u32 = 1
 priv const LOCK: u32 = 2
 priv const MOD2: u32 = 16
 
-/// The state for `text`, read from a file as Hyprland would hand it over.
 priv fn loaded(text: str) -> Option<Option<State>> needs { Xkb, hyprvein.native.Sys, std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let t = std.test.TempDir.new()?
     defer std.test.TempDir.close_quiet(move t)

@@ -62,7 +62,6 @@ test "the directory is made private, nested, and left alone when it is there" {
         assert (try ensure_dir(d)).is_err()
         chmod("750", d)
         ensure_dir(d)?
-        // A file where the directory should be.
         let f = t.join("file")?
         write(f, "x")
         assert (try ensure_dir(f)).is_err()
@@ -82,7 +81,6 @@ test "the key is made once, kept, and readable only by us" {
         assert std.sys.Fs.stat(std.path.join(d, "key"))?.mode & 0o777 == 0o600
         assert read(std.path.join(d, "key")).len() == 65
         assert k != [0; 32]
-        // A second computer gets a different key.
         let e = t.join("t")?
         ensure_dir(e)?
         assert private_key_or_new(e)? != k
@@ -104,12 +102,10 @@ test "a malformed key is an error that names the file, and is never replaced" {
             assert why(try private_key_or_new(d)).contains(path)
             assert read(path) == b
         }
-        // Fine again, with or without the line end, in either case.
         write(path, good)
         assert private_key(d)?[0] == 0x31
         write(path, "${good.clone()}\n")
         assert private_key(d)?[0] == 0x31
-        // Not a file at all.
         std.sys.Fs.remove(path)?
         std.sys.Fs.make_dir_all(path)?
         assert why(try private_key(d)).contains(path)
@@ -164,7 +160,6 @@ test "peers are matched by address, not by how it was written" {
         write(std.path.join(d, "peers"), "192.168.1.20 ${PUB_A}\n\n  10.0.0.7   ${PUB_B}  \n")
         assert peer_key(d, ip("192.168.1.20"))? == Option.Some(pub_of(PUB_A))
         assert peer_key(d, ip("10.0.0.7"))? == Option.Some(pub_of(PUB_B))
-        // The loopback address is another computer, whatever the text.
         assert peer_key(d, ip("127.0.0.1"))?.is_none()
         assert (try std.sys.Ipv4Addr.parse("010.0.0.7")).is_err()
     }

@@ -1,6 +1,5 @@
 namespace hyprvein
 
-/// A port nothing else on the machine is likely to use.
 priv const TEST_PORT: u16 = 43871
 
 test "pairing with the port taken says so and leaves no key behind" {

@@ -10,13 +10,11 @@ pub struct Chord {
     key: u32
 }
 
-/// The chord that is true unless `keys.release` says otherwise.
 pub const DEFAULT: Chord = Chord { mods: 1 | 8, key: 1 }
 
 /// Why a chord cannot be used, as the end of a sentence that begins with its setting's name.
 pub struct Bad { why: str }
 
-/// A modifier as written, its bit in `Chord.mods`, and the evdev codes of its left and right key.
 priv struct Modifier {
     name: str
     bit: u8

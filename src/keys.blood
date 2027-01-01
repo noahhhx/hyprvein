@@ -20,7 +20,6 @@ pub fn dir(xdg: Option<str>, home: Option<str>) -> str fails { Problem } {
     std.path.join(h, ".local/state/hyprvein")
 }
 
-/// The files' directory for this process.
 pub fn here() -> str needs { std.sys.Env } fails { Problem } {
     dir(std.sys.Env.var("XDG_STATE_HOME"), std.sys.Env.var("HOME"))?
 }
@@ -97,7 +96,6 @@ pub fn private_key_or_new(dir: str) -> [u8; 32] needs { std.sys.Fs, std.sys.Rand
     private_key(dir)?
 }
 
-/// The computers we are paired with and the keys they proved.
 @derive(Copy)
 pub struct Peer {
     ip: std.sys.Ipv4Addr

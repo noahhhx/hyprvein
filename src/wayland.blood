@@ -93,7 +93,6 @@ pub fn Kind.name(k: Kind) -> str {
     }
 }
 
-/// How many events the interface has.
 pub fn Kind.events(k: Kind) -> u32 {
     match k {
         .Display => 2,
@@ -106,12 +105,10 @@ pub fn Kind.events(k: Kind) -> u32 {
     }
 }
 
-/// How many file descriptors come with event `opcode`.
 pub fn Kind.fds(k: Kind, opcode: u32) -> u64 {
     if (k == Kind.Keyboard && opcode == KEYMAP) || (k == Kind.Capture && opcode == CAPTURE_EIS_FD) { 1 } else { 0 }
 }
 
-/// Append a request whose arguments are all words.
 pub fn request(mut out: std.bytes.Bytes, id: u32, opcode: u32, args: [u32]) {
     out.push_u32_le(id)
     out.push_u32_le((HEADER + 4 * args.len()).to_u32() << 16 | opcode)
@@ -140,13 +137,11 @@ pub struct Header {
 
 @derive(Copy, Eq)
 pub enum Peek {
-    /// Not all of the message has arrived.
     More
     Bad
     Msg(Header)
 }
 
-/// The message starting at `data[at]`, of the bytes up to `end`.
 pub fn peek(data: [u8], at: u64, end: u64) -> Peek {
     if end - at < HEADER { return .More }
     let word = std.bytes.load_u32_le(data, at + 4)
@@ -156,7 +151,6 @@ pub fn peek(data: [u8], at: u64, end: u64) -> Peek {
     .Msg(Header { id: std.bytes.load_u32_le(data, at), opcode: word & 0xffff, size })
 }
 
-/// The arguments of the message starting at `at`.
 pub fn args(at: u64, h: Header) -> hyprvein.words.Cursor { hyprvein.words.Cursor { at: at + HEADER, end: at + h.size } }
 
 /// An event hyprvein acts on. File descriptors aren't in the bytes, so `Keymap` and `EisFd`
@@ -177,7 +171,6 @@ pub enum Event {
     Bad
 }
 
-/// Decode event `opcode` of an object of kind `k` from the message whose arguments `c` covers.
 pub fn decode(k: Kind, opcode: u32, data: [u8], move c: hyprvein.words.Cursor) -> Event {
     let ev = if k == Kind.Display && opcode == DISPLAY_ERROR {
         let object = c.u32(data)

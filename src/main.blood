@@ -1,4 +1,3 @@
-/// Share one mouse and keyboard between two computers running Hyprland.
 namespace hyprvein
 
 pub struct Failed { why: str }
@@ -46,14 +45,12 @@ priv fn open(edges: u32) -> native.Session needs { native.Os, std.sys.Clock, std
     s
 }
 
-/// One sorted sample set as `name p50 p99 max`, in microseconds.
 priv fn report(name: str, mut us: Vec<u64>) needs { std.sys.Stdio } fails { Failed } {
     us.sort()
     let n = us.len()
     say("$name p50=${us[n / 2]} p99=${us[n * 99 / 100]} max=${us[n - 1]} us (n=$n)")?
 }
 
-/// Wait for one kind of event, skipping others.
 priv fn wait_for(mut s: native.Session, kind: u32, mut ev: native.Event, spin: bool) needs { native.Os, std.sys.Clock, std.sys.Stdio } fails { Failed } {
     while true {
         while s.next(mut ev) {
@@ -102,7 +99,6 @@ priv fn address(text: str) -> std.sys.Ipv4Addr fails { Failed } {
     std.sys.Ipv4Addr.parse(text) catch { _ => fail Failed { why: "bad address: $text (use four numbers, like 192.168.1.20)" } }
 }
 
-/// The settings from `file`, which must be there, or else from the first file the XDG rules find.
 priv fn load(file: Option<str>) -> config.Loaded needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     if file is .Some(path) {
         let settings = config.read(path) catch { config.Problem { why } => fail Failed { why } }
@@ -125,7 +121,6 @@ priv fn configured(l: config.Loaded, what: str, instead: str) -> Vec<config.Peer
     l.settings.peers.clone()
 }
 
-/// The one computer to pair with when none is named: the only one in the config file.
 priv fn only_peer(l: config.Loaded) -> config.Peer fails { Failed } {
     let peers = configured(l, "pair with", "pair PEER_IP")?
     if peers.len() > 1 {
@@ -135,21 +130,18 @@ priv fn only_peer(l: config.Loaded) -> config.Peer fails { Failed } {
     peers[0]
 }
 
-/// `--config FILE`, if it leads, and the rest.
 priv fn split_config(args: Vec<str>) -> (Option<str>, Vec<str>) fails { Failed } {
     if args.len() == 0 || args[0] != "--config" { return (.None, args.clone()) }
     if args.len() < 2 { fail Failed { why: "--config needs a file name\n\n$USAGE" } }
     (.Some(args[1].clone()), args.slice(2, args.len()))
 }
 
-/// What to say once paired with `ip`: how to share, given the config file's peers.
 priv fn paired(peers: Vec<config.Peer>, ip: std.sys.Ipv4Addr) -> str {
     let named = peers.filter { p => p.address == ip }
     let share = if named.is_empty() { "hyprvein share EDGE ${ip.text()}" } else { "hyprvein share" }
     "paired with ${ip.text()}: run \"$share\" on both computers"
 }
 
-/// The computer `pair` is for: the one named on the command line, or else the only one in the config file.
 priv fn paired_with(l: config.Loaded, words: Vec<str>) -> std.sys.Ipv4Addr fails { Failed } {
     if words.len() > 1 { fail Failed { why: USAGE } }
     if words.len() == 1 { address(words[0])? } else { only_peer(l)?.address }
@@ -163,8 +155,6 @@ priv fn run_pair(l: config.Loaded, words: Vec<str>) needs { std.sys.Stdio, std.s
     say(paired(l.settings.peers, ip))?
 }
 
-/// The computers `share` is for: the one named on the command line instead of the file, or else
-/// every one in the file.
 priv fn shared_with(l: config.Loaded, named: Vec<str>) -> Vec<config.Peer> fails { Failed, BadEdge } {
     if named.len() == 2 { 
         let edge = Edge.parse(named[0])?
@@ -174,8 +164,6 @@ priv fn shared_with(l: config.Loaded, named: Vec<str>) -> Vec<config.Peer> fails
     configured(l, "share with", "share EDGE PEER_IP")?
 }
 
-/// What `share` runs with: the settings of the file, with the computers `shared_with` gives in place
-/// of `peers`, and the `spin` and `stats` among the command line's `words` applied.
 priv fn resolved(l: config.Loaded, words: Vec<str>) -> config.Settings fails { Failed, BadEdge } {
     let cfg = l.settings.clone()
     let named: Vec<str> = []
@@ -223,7 +211,6 @@ priv fn run_service(file: Option<str>) needs { native.Os, std.sys.Stdio, std.sys
     run_share(file, [], true)?
 }
 
-/// Which file is in use, then what it makes of every setting.
 priv fn run_config(l: config.Loaded) needs { std.sys.Stdio } fails { Failed } {
     warn(l.warnings)
     if l.path is .Some(p) {
