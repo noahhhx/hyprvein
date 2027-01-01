@@ -2,6 +2,9 @@
   lib,
   stdenv,
   callPackage,
+  cacert,
+  git,
+  stdenvNoCC,
   libxkbcommon,
   pkg-config,
 }:
@@ -12,6 +15,33 @@ let
   version = builtins.head (
     builtins.match ''.*[[:space:]]version:[[:space:]]*"([^"]+)".*'' (builtins.readFile ../package.blood)
   );
+  # The packages in package.lock, which the build sandbox has no network to fetch.
+  # When the lock changes, set `outputHash` to lib.fakeHash and take the new one from the failed build.
+  packages = stdenvNoCC.mkDerivation {
+    name = "hyprvein-blood-packages";
+    src = lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions [
+        ../package.blood
+        ../package.lock
+      ];
+    };
+    nativeBuildInputs = [
+      blood
+      cacert
+      git
+    ];
+    buildPhase = ''
+      export HOME=$TMPDIR BLOOD_PKG_CACHE=$out
+      mkdir -p $out
+      blood pkg fetch
+      rm -rf $out/git
+    '';
+    dontInstall = true;
+    dontFixup = true;
+    outputHashMode = "recursive";
+    outputHash = "sha256-JFLa6nhvLfiEXTfBWXEJneb2uMtZugDue4xpwiGHFqA=";
+  };
 in
 stdenv.mkDerivation {
   pname = "hyprvein";
@@ -21,6 +51,7 @@ stdenv.mkDerivation {
     root = ../.;
     fileset = lib.fileset.unions [
       ../package.blood
+      ../package.lock
       ../src
       ../LICENSE
     ];
@@ -36,7 +67,9 @@ stdenv.mkDerivation {
   # Each command runs on its own line, so a failure stops the build.
   buildPhase = ''
     runHook preBuild
-    export HOME=$TMPDIR BLOOD_CPU=generic
+    export HOME=$TMPDIR BLOOD_CPU=generic BLOOD_PKG_CACHE=$TMPDIR/packages
+    cp -r ${packages} $BLOOD_PKG_CACHE
+    chmod -R u+w $BLOOD_PKG_CACHE
     blood build -o hyprvein
     runHook postBuild
   '';
