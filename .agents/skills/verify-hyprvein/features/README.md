@@ -1,7 +1,7 @@
 # hyprvein verification map
 
-The maintained list of what to verify, seeded from the goals in the README. Read
-this first, then follow the matching feature file.
+The maintained list of what to verify. Read this first, then follow the matching
+feature file.
 
 ## Baseline preconditions
 
