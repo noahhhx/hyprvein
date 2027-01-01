@@ -16,6 +16,9 @@ pub struct Peer {
     edge: hyprvein.Edge
 }
 
+/// Whether a run as `hyprvein service` (`service`) must not go on, because `cfg` turns the service off.
+pub fn turned_off(service: bool, cfg: Settings) -> bool { service && !cfg.service }
+
 /// Every setting, as it is when the file says nothing. Timings are in microseconds, as the
 /// clock counts them.
 @derive(Eq)
