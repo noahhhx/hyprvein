@@ -9,7 +9,10 @@ This is the behaviour in Hyprland 0.57.2 that shapes hyprvein.
 - `activated` and the EI events use different sockets, so either can arrive first.
 - `release` moves the cursor even when nothing is captured. hyprvein uses it to place the cursor on entry.
 - `activated` and `release` carry whole pixels in fixed-point fields, without the usual scaling by 256. hyprvein matches this. If Hyprland fixes it, the cursor will return to the wrong place.
-- A new monitor layout drops all barriers and recreates the pointer device. hyprvein then places the barrier again.
+- A new monitor layout drops all barriers, disables the session and recreates the pointer device. hyprvein then places the barriers of the armed edges again, and enables the session if any edge is armed.
+- `activated` carries the id of the barrier that was crossed. hyprvein gives each edge one barrier, and the id is the edge's number plus 1 (left 1, right 2, top 3, bottom 4). An `activated` that names none of ours is released at once, so it can't hold the mouse.
+- `clear_barriers` and `add_barrier` are harmless at any time. They don't change whether the session is enabled or active.
+- `enable` sets the session to enabled whatever it was. Sent while a capture is on, or while its `activated` is on the way, it makes the later `release` do nothing, and the mouse stays captured for good. So hyprvein sends `enable` only when the first edge is armed, and `disable` only when the last is let go. Any other change swaps the barriers. It never changes the edges during a capture.
 - If hyprvein dies during capture, Hyprland gives the mouse back. Tested with `kill -9`.
 
 ## Keyboards

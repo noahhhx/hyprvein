@@ -12,6 +12,26 @@ Then `hyprvein pair` and `hyprvein share` need no arguments.
 
 hyprvein reads the file once, at start. Restart it after a change.
 
+## Several computers
+
+Write a `[[peers]]` for each computer. Each has its own edge, so you can share with up to four:
+
+```toml
+[[peers]]
+address = "192.168.1.20"
+edge = "right"
+
+[[peers]]
+address = "192.168.1.30"
+edge = "left"
+```
+
+`hyprvein share` connects to all of them. One going offline doesn't affect the others.
+
+- An address or an edge can appear only once. The error names both entries.
+- The cursor goes only to the computer next to it. A mouse that has crossed into one computer can't pass through it to a third. Push it back here first.
+- Pair with each computer in turn. `hyprvein pair` with no address works only when the file names one computer. With several, name the one: `hyprvein pair 192.168.1.30`.
+
 ## Check the file
 
 ```sh
@@ -56,6 +76,6 @@ Keys and pairings are not settings. hyprvein writes them itself, to `$XDG_STATE_
 Words on the command line win over the file, for that run only:
 
 ```sh
-hyprvein share left 192.168.1.30   # instead of [[peers]]
+hyprvein share left 192.168.1.30   # one computer, instead of all the [[peers]]
 hyprvein share stats               # as if stats were true
 ```

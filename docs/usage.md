@@ -28,6 +28,14 @@ The edge can be `left`, `right`, `top` or `bottom`.
 
 To stop typing these, put them in the [config file](config.md). Then run `hyprvein share` alone.
 
+### Several computers
+
+One computer can share with up to four others, one for each edge. Say a laptop sits left of your desktop, and a tablet sits right of it. On the desktop, put a `[[peers]]` for each in the [config file](config.md#several-computers) and pair with each. The laptop and the tablet each name only the desktop, through the edge that faces it. Then run `hyprvein share` on all three.
+
+The cursor moves only between neighbours. Once it is on the laptop, it can't carry on to the tablet through the desktop. Push it back to the desktop first.
+
+If one computer goes offline, its edge stops capturing and the others carry on.
+
 ## Bring the cursor back
 
 Press **Ctrl+Super+Escape**, with either left or right Ctrl and Super. The cursor returns to the computer whose mouse and keyboard you are using. Pushing the cursor back through the edge it came in by works too. You can [choose another hotkey](config.md#keys-for-release).
@@ -44,8 +52,8 @@ hyprvein bench N [spin]
 | Argument | What it does |
 |---|---|
 | `--config` | Use the settings in `FILE`. |
-| `pair` | Pair with the computer at `PEER_IP`, or the one in the config file. Run it on both. |
-| `share` | Move the cursor to `PEER_IP` when it goes through `EDGE`. The keyboard follows the cursor. Without them, use the config file. |
+| `pair` | Pair with the computer at `PEER_IP`, or the one in the config file. With several in the file, name one. Run it on both. |
+| `share` | Move the cursor to `PEER_IP` when it goes through `EDGE`. The keyboard follows the cursor. Without them, share with every computer in the config file. |
 | `config` | Check the config file and print the settings in use. |
 | `bench` | Time `N` motions on this computer, from the virtual mouse through Hyprland to capture. |
 | `spin` | Poll without sleeping. Latency is lower, and one core stays busy. |
@@ -55,8 +63,8 @@ hyprvein bench N [spin]
 
 **The address of a computer changed.** Pairing goes by address. Pair again.
 
-**The peer went silent.** After 0.5 seconds the mouse returns, and held buttons and keys are released. After 3 seconds the edge stops capturing until the peer is back. Both times are [settings](config.md#settings).
+**The peer went silent.** After 0.5 seconds the mouse returns, and held buttons and keys are released. After 3 seconds the edge stops capturing until the peer is back. Both times are [settings](config.md#settings). Each computer has its own timers, so the others aren't affected.
 
-**Nothing connects.** Open UDP port 4343 on both computers. If you set another port, set it on both.
+**Nothing connects.** Open UDP port 4343 on every computer. If you set another port, set it on all of them.
 
 **You changed the keyboard layout.** hyprvein reads the layout once, at start. Restart it.

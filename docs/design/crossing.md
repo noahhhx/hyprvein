@@ -1,6 +1,6 @@
 # Crossing screens
 
-Both computers use the same UDP port, 4343 unless you change it. Each packet carries one batch of input.
+Every computer uses the same UDP port, 4343 unless you change it. Each packet carries one batch of input.
 
 ## Arriving
 
@@ -31,3 +31,18 @@ A crossing also ends when you press the hotkey, when Hyprland takes the mouse ba
 ## Losing the other computer
 
 After 0.5 seconds of silence, the mouse returns, and held buttons and keys are released. After 3 seconds, the edge stops capturing until the other computer is back. Both times, and the 10 ms above, are [settings](../config.md#settings).
+
+## Several computers
+
+One computer can share with up to four, one for each edge. Each has its own connection, so it has its own handshake, its own hello and its own silence timers. One going offline switches off its edge and leaves the others alone.
+
+Each connection has its own UDP socket on the shared port, connected to that computer's address. The kernel then hands every packet to the socket of the computer that sent it, and a computer that is gone can't fill the send buffer of another.
+
+There is one mouse, so at most one crossing is on at a time. Either our mouse is on one computer, or one computer's mouse is here.
+
+- Acknowledgements, returns and silence count only on the computer the crossing is on. A stray packet from another computer is ignored.
+- A crossing in from one computer while another computer's mouse is here, or ours is away, goes to the newer crossing. The older computer is told to give the mouse back, or hears that we are done.
+- While a computer's mouse is here, only its edge captures. Pushing through any other edge just lands the cursor back inside it, and the crossing goes on.
+- The cursor goes only to a direct neighbour. Nothing a computer sends is passed to a third one. A mouse that has crossed in can't carry on through another edge.
+- Hyprland captures every armed edge through one session. Each edge has its own barrier, so the activation says which edge was crossed.
+- Quitting ends whichever crossing is on, and tells that computer.

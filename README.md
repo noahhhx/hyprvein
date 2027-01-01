@@ -11,7 +11,7 @@ Written in [Blood](https://github.com/anomalyco/blood). **[Read the docs](https:
 
 ## Install
 
-You need x86_64 Linux, Hyprland 0.56 or newer, and UDP port 4343 open on both computers.
+You need x86_64 Linux, Hyprland 0.56 or newer, and UDP port 4343 open on every computer.
 
 ```sh
 curl -fL -o hyprvein https://github.com/noahhhx/hyprvein/releases/latest/download/hyprvein-linux-x86_64
@@ -49,6 +49,9 @@ arguments. You can also change the hotkey, port, and timeouts there. See
 address = "192.168.1.20"
 edge = "right"
 ```
+
+To share with more computers, add a `[[peers]]` for each, with its own edge. Up to four fit, and one going
+offline doesn't affect the others.
 
 The [usage guide](https://noahhhx.github.io/hyprvein/latest/usage/) covers the options and what to do
 when something goes wrong.

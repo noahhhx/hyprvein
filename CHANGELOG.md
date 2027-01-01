@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Share one computer's mouse and keyboard with several others, one for each screen edge. Write a `[[peers]]` for each computer in the config file, and `hyprvein share` connects to all of them. One computer going offline doesn't affect the others.
+- Each computer's cursor goes only to its neighbours. A mouse that has crossed into one computer can't pass through it to a third.
+
+### Changed
+
+- The config file refuses two `[[peers]]` with the same address or the same edge, and says which entries clash.
+- `hyprvein pair` with no address needs exactly one `[[peers]]` in the config file. With several, it lists them and asks you to name one.
+- `hyprvein share` says which computer each line is about, for example `connected to 192.168.1.20`.
+
 ## [0.0.2] - 2027-01-01
 
 ### Added
