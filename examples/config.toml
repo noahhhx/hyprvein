@@ -3,11 +3,16 @@
 # Every value here is the default, except for [[peers]], which has none. Leave out what you don't
 # change. Run `hyprvein config` to check the file and see the settings in use.
 
-# The computer to share with, and the screen edge that leads to it: left, right, top or bottom.
-# hyprvein shares with one computer for now, so write one [[peers]].
+# A computer to share with, and the screen edge that leads to it: left, right, top or bottom.
+# To share with more computers, write a [[peers]] for each. Each needs its own address and its own
+# edge, so there are at most four.
 [[peers]]
 address = "192.168.1.20"
 edge = "right"
+
+# [[peers]]
+# address = "192.168.1.30"
+# edge = "left"
 
 [keys]
 # Brings the cursor back. Modifiers are CTRL, SHIFT, ALT and SUPER, and count on either side of the
@@ -15,7 +20,7 @@ edge = "right"
 release = "CTRL + SUPER + Escape"
 
 [network]
-# The UDP port. It must be the same on both computers.
+# The UDP port. It must be the same on every computer.
 port = 4343
 # The priority mark (DSCP, 0 to 63) on each packet. 46 asks for low delay. 0 is no mark.
 dscp = 46

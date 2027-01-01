@@ -15,7 +15,7 @@ Hyprland moved to Lua for its rules, layouts and events. Its author kept the sma
 
 ## Room to grow
 
-- `[[peers]]` is a list, though hyprvein shares with one computer today. More computers won't change the format.
+- `[[peers]]` is a list with one table for each computer. Each computer has its own edge, so the list holds four at most.
 - Each table covers one subject, so a new feature adds a table or a key and old files still work.
 - Unknown names are errors, so a typo can't be ignored.
 
@@ -26,6 +26,8 @@ Both computers rely on some numbers, so changing one on one side would break the
 - The heartbeat, the hello interval, and the 1.5 seconds of silence before a new handshake.
 - The packet layout and the cryptography.
 - The 1 ms wait that hides [Hyprland's fake key repeat](crossing.md#holding-a-key). It matches what Hyprland does, not what you prefer.
+
+- Each edge leads to one computer, and the cursor goes only to a direct neighbour. A mouse that has crossed into one computer can't pass through it to a third. Neither rule changes what the other computers must agree on, but a file that broke the first would leave an edge with two owners. The config refuses it.
 
 The lower limits on `[timeouts]` come from the heartbeat (100 ms) and the hello interval (1 to 1.5 seconds). A shorter timeout would end a healthy connection. At the lowest `offline_ms`, one lost hello can switch the edge off for a moment.
 
