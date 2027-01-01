@@ -940,6 +940,15 @@ pub fn Session.arm(mut s: Session, edges: u32) needs { Os } {
     }
 }
 
+/// The edges that capture when crossed, as `arm` takes them.
+pub fn Session.armed(s: Session) -> u32 {
+    let edges: u32 = 0
+    for e in s.served {
+        if e.armed { edges |= 1 << e.edge }
+    }
+    edges
+}
+
 /// End any capture and put the cursor at x, y. Hyprland moves it even when nothing is captured.
 pub fn Session.release(mut s: Session, id: u32, x: f64, y: f64) needs { Os } {
     s.req(s.capture, hyprvein.wayland.CAPTURE_RELEASE, [id, x.to_i32().to_u32(), y.to_i32().to_u32()])

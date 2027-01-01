@@ -41,15 +41,72 @@ test "with no peer in the config, share and pair say both ways to name one" {
     assert why2.contains("no computer to pair with") && why2.contains("there is no such file yet") && why2.contains("\"hyprvein pair PEER_IP\"")
 }
 
-test "a configured peer is the one asked for, whatever else the file says" {
-    let peer = config.Peer { address: ip("10.0.0.2"), edge: .Left }
-    let l = config.Loaded { wanted: "/c.toml", settings: config.Settings { peers: [peer] } }
-    assert configured(l, "share with", "share EDGE PEER_IP")? == peer
+priv fn peers_at(entries: [(str, Edge)]) -> config.Loaded {
+    let peers: Vec<config.Peer> = []
+    for (address, edge) in entries { peers.push(config.Peer { address: ip(address), edge }) }
+    config.Loaded { wanted: "/c.toml", settings: config.Settings { peers } }
+}
+
+priv fn why_not<T>(r: Result<T, Failed>) -> str {
+    match r {
+        .Err(f) => f.why.clone()
+        .Ok(_) => ""
+    }
+}
+
+/// Why `share` refuses these words, or nothing if it does not.
+priv fn share_why(l: config.Loaded, named: Vec<str>) -> str {
+    try {
+        let _ = shared_with(l, named)?
+        ""
+    } catch {
+        Failed { why } => why.clone(),
+        BadEdge { name } => "unknown edge: $name",
+    }
+}
+
+test "share with no words uses every computer in the file, in the order written" {
+    let l = peers_at([("10.0.0.2", .Left), ("10.0.0.3", .Right), ("10.0.0.4", .Top)])
+    let all = shared_with(l, words([]))?
+    assert all == l.settings.peers && all.len() == 3
+}
+
+test "share with an edge and an address is that one computer, instead of the file" {
+    let l = peers_at([("10.0.0.2", .Left), ("10.0.0.3", .Right)])
+    assert shared_with(l, words(["bottom", "10.0.0.9"]))? == [config.Peer { address: ip("10.0.0.9"), edge: .Bottom }]
+    // Without a file it works too.
+    assert shared_with(config.Loaded { wanted: "/c.toml" }, words(["top", "10.0.0.9"]))?.len() == 1
+    // One word, or three, is neither.
+    assert share_why(l, words(["left"])).starts_with("usage:")
+    assert share_why(l, words(["left", "10.0.0.2", "10.0.0.3"])).starts_with("usage:")
+    assert share_why(l, words(["middle", "10.0.0.9"])) == "unknown edge: middle"
+    assert share_why(l, words(["left", "kitchen"])).contains("bad address: kitchen")
+}
+
+test "pair with no words needs exactly one computer in the file, and says which to name" {
+    let one = peers_at([("10.0.0.2", .Left)])
+    assert paired_with(one, words([]))? == ip("10.0.0.2")
+    let several = peers_at([("10.0.0.2", .Left), ("10.0.0.3", .Right)])
+    let why = why_not(try paired_with(several, words([])))
+    assert why.contains("10.0.0.2, 10.0.0.3") && why.contains("name the one to pair with") && why.contains("hyprvein pair 10.0.0.2")
+    assert why_not(try paired_with(config.Loaded { wanted: "/c.toml" }, words([]))).contains("no computer to pair with")
+}
+
+test "pair with a name is that computer, whatever the file says, and more than one is refused" {
+    let several = peers_at([("10.0.0.2", .Left), ("10.0.0.3", .Right)])
+    assert paired_with(several, words(["10.0.0.3"]))? == ip("10.0.0.3")
+    assert paired_with(several, words(["10.0.0.9"]))? == ip("10.0.0.9")
+    assert why_not(try paired_with(several, words(["10.0.0.2", "10.0.0.3"]))).starts_with("usage:")
 }
 
 test "after pairing, the advice fits how the computer was named" {
-    let peer = config.Peer { address: ip("10.0.0.2"), edge: .Left }
-    assert paired([peer], ip("10.0.0.2")) == "paired with 10.0.0.2: run \"hyprvein share\" on both computers"
-    assert paired([peer], ip("10.0.0.3")) == "paired with 10.0.0.3: run \"hyprvein share EDGE 10.0.0.3\" on both computers"
+    let one = peers_at([("10.0.0.2", .Left)]).settings.peers
+    assert paired(one, ip("10.0.0.2")) == "paired with 10.0.0.2: run \"hyprvein share\" on both computers"
+    assert paired(one, ip("10.0.0.3")) == "paired with 10.0.0.3: run \"hyprvein share EDGE 10.0.0.3\" on both computers"
     assert paired([], ip("10.0.0.3")).contains("hyprvein share EDGE 10.0.0.3")
+    // Any of several, not only the first.
+    let several = peers_at([("10.0.0.2", .Left), ("10.0.0.3", .Right), ("10.0.0.4", .Top)]).settings.peers
+    assert paired(several, ip("10.0.0.4")) == "paired with 10.0.0.4: run \"hyprvein share\" on both computers"
+    assert paired(several, ip("10.0.0.3")).contains("\"hyprvein share\"")
+    assert paired(several, ip("10.0.0.9")).contains("hyprvein share EDGE 10.0.0.9")
 }
