@@ -366,12 +366,30 @@ priv fn armed_edges(n: Node) -> u32 {
     edges
 }
 
+/// Open link `i`'s socket again while the computer is not heard from. A connected socket keeps the
+/// source address it was given, and none at all if there was no route, so after a change of network
+/// the old one never reaches the peer. If the new socket can't be had just now, the old one stays
+/// until the next try. Not during a crossing with it, and it keeps its channel, so a handshake goes on.
+priv fn reopen(mut n: Node, i: u64, now: u64) needs { native.Os } {
+    if online(n, i, now) || n.links[i].rx.active || (n.tx.active && n.to == i) { return }
+    let address = std.sys.Ipv4Addr.parse(n.links[i].peer) ?? std.sys.Ipv4Addr.UNSPECIFIED
+    // The new socket first, so the port is never let go in between. If it fails, the old one stays.
+    let .Some(udp) = n.s.connect(address, n.cfg.port, n.cfg.dscp) else { return }
+    n.s.disconnect(n.links[i].udp)
+    n.links[i].udp = udp
+}
+
+/// Whether link `i` is due a greeting, which is also when its socket is opened again.
+priv fn greeting_due(n: Node, i: u64, now: u64) -> bool { now - n.links[i].greeted >= HELLO_US }
+
 /// Send what is due and notice silence.
 priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
     let now = native.now_us()
     let wall = std.sys.Clock.wall().ns.to_u64()
     for i in 0..n.links.len() {
         restock(mut n, i)?
+        // Before anything is sent, so a handshake message is not on a socket that is closed right after.
+        if greeting_due(n, i, now) { reopen(mut n, i, now) }
         if n.links[i].chan.poll(now, wall, mut n.sealed) { n.links[i].udp.send(n.sealed) }
     }
     if n.tx.flush(now) { n.dirty = true }
@@ -396,7 +414,7 @@ priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
             inject(mut n)?
             say("lost ${n.links[i].peer}")?
         }
-        if now - n.links[i].greeted >= HELLO_US {
+        if greeting_due(n, i, now) {
             n.links[i].greeted = now
             send_head(mut n, i, wire.Head { kind: wire.HELLO })
         }
@@ -467,6 +485,7 @@ priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.s
     for p in cfg.peers { links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(reload.place, p.address)? }) }
     let s = open(native.EDGES)?
     for i in 0..cfg.peers.len() {
+        // No route yet is not a failure: the link waits, and `tick` tries again.
         let .Some(udp) = s.connect(cfg.peers[i].address, cfg.port, cfg.dscp) else { fail port_taken(cfg.port, links[i].peer) }
         links[i].udp = udp
     }

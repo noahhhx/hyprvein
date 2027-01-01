@@ -497,13 +497,13 @@ test "a failed change closes what it opened, and the port stays usable as it was
     let env = xdg()
     provide { std.sys.MemFs(), native.Os, std.sys.Clock.Test, std.sys.Env.Fixed(move env), std.sys.Random.Fixed, std.sys.Stdio.Capture } {
         advance_us(10_000_000)
-        pair_with(["127.0.0.2", "127.0.0.3", "255.255.255.255"])?
+        pair_with(["127.0.0.2", "127.0.0.3", "127.255.255.255"])?
         let (n, r) = lively(peer("127.0.0.2", "right"), 47_337)?
         let udp = n.links[0].udp
-        // The first new computer gets its socket, and the second cannot have one: it is a broadcast address.
-        write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}${peer("255.255.255.255", "top")}[network]\nport = 47337\n")
+        // The first new computer gets its socket, and the second cannot have one: it is a broadcast address (the loopback one: no route is needed for it to fail).
+        write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}${peer("127.255.255.255", "top")}[network]\nport = 47337\n")
         assert !looks(mut n, mut r, 2)?
-        assert said_err() == "cannot use UDP port 47337 with 255.255.255.255 (is hyprvein already running?)\nkeeping the old settings\n"
+        assert said_err() == "cannot use UDP port 47337 with 127.255.255.255 (is hyprvein already running?)\nkeeping the old settings\n"
         assert n.links.len() == 1 && n.links[0].udp == udp && n.s.sockets() == 1 && said() == ""
         // A port somebody else holds, for a change of port.
         let other = std.os.Libc.socket(2, 2, 0)?
@@ -518,4 +518,45 @@ test "a failed change closes what it opened, and the port stays usable as it was
         assert looks(mut n, mut r, 1)? && n.cfg.port == 47338 && n.links[0].udp != udp && n.s.sockets() == 1
         n.s.close()
     }
+}
+
+test "a link with no socket yet waits through changes, is let go when removed, and gets one on a new port" {
+    let env = xdg()
+    provide { std.sys.MemFs(), native.Os, std.sys.Clock.Test, std.sys.Env.Fixed(move env), std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        pair_with(["127.0.0.2", "127.0.0.3"])?
+        let (n, r) = lively("${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}", 47_339)?
+        // The second computer had no route at the start (there is none to make on any machine, so it is made here).
+        n.s.disconnect(n.links[1].udp)
+        n.links[1].udp = native.Udp.none()
+        let first = n.links[0].udp
+        // Sending, receiving and marking on it do nothing, and the wait has nothing to watch for it.
+        n.links[1].udp.send([1, 2, 3])
+        n.links[1].udp.mark(0)
+        let buf: [u8; 16] = [0; 16]
+        assert n.links[1].udp.recv(mut buf) == 0 && n.links[1].udp.dscp() == 0 && n.s.sockets() == 1
+        // A change of edge leaves it waiting.
+        write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "top")}[network]\nport = 47339\n")
+        assert looks(mut n, mut r, 2)?
+        assert n.links[1].edge == .Top && n.links[1].udp == native.Udp.none() && n.links[0].udp == first && n.s.sockets() == 1
+        // Taking it away has nothing to close, and leaves the other link.
+        write_file(CONF, "${peer("127.0.0.2", "right")}[network]\nport = 47339\n")
+        assert looks(mut n, mut r, 2)?
+        assert n.links.len() == 1 && n.links[0].udp == first && n.s.sockets() == 1
+        // Put back, and waiting again, it gets a socket when the port changes, as every link does.
+        write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}[network]\nport = 47339\n")
+        assert looks(mut n, mut r, 2)?
+        assert n.links.len() == 2 && n.s.sockets() == 2
+        n.s.disconnect(n.links[1].udp)
+        n.links[1].udp = native.Udp.none()
+        write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}[network]\nport = 47343\n")
+        assert looks(mut n, mut r, 2)?
+        assert n.links[1].udp != native.Udp.none() && n.s.sockets() == 2
+        n.s.close()
+    }
+}
+
+test "only a missing route is waited for: the other errors of connect are an address that cannot be used" {
+    assert native.no_route(std.os.ENETUNREACH) && native.no_route(std.os.EHOSTUNREACH) && native.no_route(100) && native.no_route(std.os.EADDRNOTAVAIL)
+    assert !native.no_route(std.os.EACCES) && !native.no_route(std.os.EINVAL) && !native.no_route(0)
 }
