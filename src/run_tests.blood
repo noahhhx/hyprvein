@@ -540,7 +540,7 @@ test "a computer not heard from gets a new socket each greeting, and one that is
         advance_us(10_000_000)
         let n = idle_with([link(.Right, "127.0.0.2"), link(.Left, "127.0.0.3")])
         n.cfg.port = 47_341
-        let kept = n.s.connect(ip("127.0.0.3"), 47_341, 0) ?? native.Udp.none()
+        let .Socket(kept) = n.s.connect(ip("127.0.0.3"), 47_341, 0) else { assert false }
         n.links[1].udp = kept
         assert n.links[0].udp == native.Udp.none() && n.s.sockets() == 1
         tick(mut n)?
@@ -551,7 +551,7 @@ test "a computer not heard from gets a new socket each greeting, and one that is
         tick(mut n)?
         assert n.s.sockets() == 2 && socket_of(n.links[0].udp) > 0 && socket_of(n.links[0].udp) != opened
         let other = native.Session.new(0)
-        assert other.connect(ip("127.0.0.4"), 47_341, 0).is_none()
+        assert other.connect(ip("127.0.0.4"), 47_341, 0) == .Refused
         let (first, second) = (socket_of(n.links[0].udp), socket_of(n.links[1].udp))
         assert first > 0 && second > 0
         advance_us(1_500_000)
@@ -565,7 +565,7 @@ test "a computer not heard from gets a new socket each greeting, and one that is
         n.links[0].udp = native.Udp.none()
         n.s.close()
         let holder = native.Session.new(0)
-        let held = holder.connect(ip("127.0.0.9"), 47_341, 0) ?? native.Udp.none()
+        let .Socket(held) = holder.connect(ip("127.0.0.9"), 47_341, 0) else { assert false }
         let m = idle_with([link(.Right, "127.0.0.2")])
         m.cfg.port = 47_341
         tick(mut m)?

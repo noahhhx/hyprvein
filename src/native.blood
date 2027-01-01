@@ -807,21 +807,31 @@ pub fn no_route(code: i32) -> bool {
     code == std.os.ENETUNREACH || code == std.os.EHOSTUNREACH || code == ENETDOWN || code == std.os.EADDRNOTAVAIL
 }
 
+/// What `Session.connect` made of a peer's address.
+@derive(Copy, Eq)
+pub enum Connected {
+    /// A socket to the peer.
+    Socket(Udp)
+    /// There is no route to the peer yet (no network, or none to that address): wait for it.
+    NoRoute
+    /// The port is taken, there is no socket at all, or the address cannot be used.
+    Refused
+}
+
 /// Talk to one more peer on `port`, marking each packet with `dscp`, 0 to 63 (46 is Expedited
 /// Forwarding, which Wi-Fi sends from a high-priority queue). Each peer has its own socket, and
 /// connecting it makes the kernel drop packets from anyone else, and keeps a peer that is gone from
 /// filling the send buffer of another.
 ///
-/// If there is no route to the peer yet (no network, or none to that address), `connect` still
-/// succeeds, with `Udp.none()`: the peer is waited for, and `Link` reopens the socket later.
-/// `.None` is for a port that is taken, no socket at all, or an address that cannot be used.
+/// With no route to the peer yet, the answer is `.NoRoute` and we hold no socket: the peer is
+/// waited for, and `Link` reopens the socket later.
 ///
 /// The sockets share the port, which takes `SO_REUSEADDR` on all of them, but only while one is
 /// being bound. The rest of the time nobody else can take the port while we hold a socket on it, so
 /// a second hyprvein, or `hyprvein pair`, finds it in use. With no route to any peer we hold no
 /// socket, and so no port.
-pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> Option<Udp> needs { Os } {
-    let fd = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return .None }
+pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> Connected needs { Os } {
+    let fd = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return .Refused }
     Udp { fd }.mark(dscp)
     let port_be = std.os.htons(port)
     if !s.udps.is_empty() {
@@ -833,7 +843,7 @@ pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8
     share_port([fd], false)
     if !bound {
         close_fd(fd)
-        return .None
+        return .Refused
     }
     let connected: Option<i32> = try {
         std.os.Libc.connect(fd, std.os.sockaddr_in(port_be, std.os.htonl(ip.bits())), 16)?
@@ -843,10 +853,10 @@ pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8
     }
     if connected is .Some(code) {
         close_fd(fd)
-        return if no_route(code) { .Some(Udp.none()) } else { .None }
+        return if no_route(code) { .NoRoute } else { .Refused }
     }
     s.udps.push(fd)
-    .Some(Udp { fd })
+    .Socket(Udp { fd })
 }
 
 /// Close the socket to one peer, which `connect` made (`Udp.none()` has none). The port stays ours as long as another socket holds it.

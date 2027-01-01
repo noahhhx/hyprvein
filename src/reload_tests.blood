@@ -413,7 +413,7 @@ test "a computer removed loses its link and its socket, and its edge is let go" 
         assert n.s.armed() == 0b0001
         // The socket that was let go leaves the port to the one that is left: nobody else can take it.
         let other = native.Session.new(0)
-        assert other.connect(ip("127.0.0.4"), 47_332, 0).is_none()
+        assert other.connect(ip("127.0.0.4"), 47_332, 0) == .Refused
         n.s.close()
     }
 }
@@ -442,10 +442,10 @@ test "a new port gives every computer a new socket, and lets the old port go" {
         assert n.s.armed() == 0b0010
         // The old port is free, the new one is ours.
         let free = native.Session.new(0)
-        assert free.connect(ip("127.0.0.4"), 47_333, 0).is_some()
+        assert free.connect(ip("127.0.0.4"), 47_333, 0) is .Socket(_)
         free.close()
         let taken = native.Session.new(0)
-        assert taken.connect(ip("127.0.0.4"), 47_334, 0).is_none()
+        assert taken.connect(ip("127.0.0.4"), 47_334, 0) == .Refused
         n.s.close()
     }
 }
