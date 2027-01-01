@@ -98,6 +98,7 @@ priv fn crossing(cfg: config.Settings, now: u64) -> Node {
     n.sent = now
     n.links[0].greeted = now
     n.tx.start(1, 0)
+    n.mouse = .Away(0)
     n
 }
 
@@ -108,15 +109,15 @@ test "a crossing ends when the peer has been silent for the configured return ti
             let n = crossing(config.Settings { return_us }, native.now_us())
             advance_us(400_000)
             tick(mut n)?
-            assert !n.tx.active == ended
+            assert (n.mouse == .Home) == ended
         }
         let n = crossing(config.Settings {}, native.now_us())
         advance_us(499_000)
         tick(mut n)?
-        assert n.tx.active
+        assert n.mouse == .Away(0)
         advance_us(2_000)
         tick(mut n)?
-        assert !n.tx.active
+        assert n.mouse == .Home
     }
 }
 
@@ -127,11 +128,12 @@ test "a crossing to us ends on the same timeout" {
             let n = idle()
             n.cfg = config.Settings { return_us }
             n.links[0].rx.start(5)
+            n.mouse = .Here(0)
             n.links[0].fed = native.now_us()
             n.links[0].greeted = native.now_us()
             advance_us(400_000)
             tick(mut n)?
-            assert !n.links[0].rx.active == ended
+            assert (n.mouse == .Home) == ended
         }
     }
 }
@@ -264,7 +266,7 @@ test "a computer going quiet during a capture is said at once, and its edge goes
         tick(mut n)?
         n.captured = true
         n.tx.start(1, 0)
-        n.to = 0
+        n.mouse = .Away(0)
         n.since = native.now_us()
         n.sent = native.now_us()
         advance_us(1_900_000)
@@ -276,7 +278,7 @@ test "a computer going quiet during a capture is said at once, and its edge goes
         tick(mut n)?
         assert said().contains("waiting for 10.0.0.3\n")
         assert n.s.armed() == 0b11
-        n.tx.active = false
+        n.mouse = .Home
         n.captured = false
         tick(mut n)?
         assert n.s.armed() == 0b01
@@ -290,10 +292,12 @@ test "while a computer's mouse is here only its edge is armed" {
         tick(mut n)?
         assert n.s.armed() == 0b11
         n.links[1].rx.start(5)
+        n.mouse = .Here(1)
         n.links[1].fed = native.now_us()
         tick(mut n)?
         assert n.s.armed() == 0b10
         n.links[1].rx.stop(mut n.ops)
+        n.mouse = .Home
         tick(mut n)?
         assert n.s.armed() == 0b11
     }
@@ -309,7 +313,7 @@ test "a crossing goes out to the computer on the edge that was crossed, and land
             place(mut n, .Left, Span { x: 0.0, y: 0.0, len: 1000.0 })
             place(mut n, .Right, Span { x: 1920.0, y: 0.0, len: 500.0 })
             on_local(mut n, origin(edge, 7, if edge == Edge.Left { 0.0 } else { 1920.0 }, 250.0))?
-            assert n.tx.active && n.to == to && n.captured && n.id == 7
+            assert n.mouse == .Away(to) && n.captured && n.id == 7
             assert n.tx.along == n.links[to].edge.along(span_of(n, to) ?? Span {}, (span_of(n, to) ?? Span {}).x, 250.0)
         }
         let n = live(config.Settings {})
@@ -317,9 +321,9 @@ test "a crossing goes out to the computer on the edge that was crossed, and land
         place(mut n, .Right, Span { x: 0.0, y: 0.0, len: 500.0 })
         on_local(mut n, origin(.Left, 1, 0.0, 250.0))?
         let left = n.tx.along
-        n.tx.active = false
+        n.mouse = .Home
         on_local(mut n, origin(.Right, 2, 0.0, 250.0))?
-        assert n.to == 1 && n.tx.along != left
+        assert n.mouse == .Away(1) && n.tx.along != left
     }
 }
 
@@ -328,11 +332,12 @@ test "pushing through another edge while a computer's mouse is here leaves its c
         advance_us(10_000_000)
         let n = live(config.Settings {})
         n.links[1].rx.start(5)
+        n.mouse = .Here(1)
         n.links[1].fed = native.now_us()
         on_local(mut n, origin(.Left, 3, 0.0, 100.0))?
-        assert n.links[1].rx.active && !n.tx.active && !n.captured
+        assert n.mouse == .Here(1) && !n.captured
         on_local(mut n, origin(.Right, 4, 1920.0, 100.0))?
-        assert !n.links[1].rx.active && !n.tx.active && !n.captured
+        assert n.mouse == .Home && !n.captured
         assert said() == "handed back to 10.0.0.3\n"
     }
 }
@@ -351,7 +356,7 @@ test "the barrier of an edge nobody shares through is remembered, but never arme
         tick(mut n)?
         assert n.s.armed() == 0b0010
         on_local(mut n, origin(.Top, 7, 100.0, 0.0))?
-        assert !n.captured && !n.tx.active
+        assert !n.captured && n.mouse == .Home
     }
 }
 
@@ -367,7 +372,7 @@ test "an ack or a return counts only from the computer the crossing is on" {
         let n = live(config.Settings {})
         n.captured = true
         n.tx.start(5, 0)
-        n.to = 1
+        n.mouse = .Away(1)
         n.tx.event(wire.KEY, 30, 1, 0)
         let out = std.bytes.Bytes.new()
         n.tx.packet(true, mut out)
@@ -378,9 +383,9 @@ test "an ack or a return counts only from the computer the crossing is on" {
         assert !n.tx.pending()
         let back = packet(wire.Head { kind: wire.RETURN, epoch: 5, along: 100 })
         on_packet(mut n, 0, back.view_of())?
-        assert n.tx.active && n.captured
+        assert n.mouse == .Away(1) && n.captured
         on_packet(mut n, 1, back.view_of())?
-        assert !n.tx.active && !n.captured
+        assert n.mouse == .Home && !n.captured
     }
 }
 
@@ -389,11 +394,12 @@ test "a goodbye ends the crossing from that computer and no other" {
         advance_us(10_000_000)
         let n = live(config.Settings {})
         n.links[1].rx.start(5)
+        n.mouse = .Here(1)
         let bye = packet(wire.Head { kind: wire.BYE, epoch: 5 })
         on_packet(mut n, 0, bye.view_of())?
-        assert n.links[1].rx.active && said() == ""
+        assert n.mouse == .Here(1) && said() == ""
         on_packet(mut n, 1, bye.view_of())?
-        assert !n.links[1].rx.active && said() == "10.0.0.3 ended the crossing\n"
+        assert n.mouse == .Home && said() == "10.0.0.3 ended the crossing\n"
     }
 }
 
@@ -418,18 +424,19 @@ test "a crossing in from one computer takes the mouse from another, which is tol
         advance_us(10_000_000)
         let n = live(config.Settings {})
         n.links[0].rx.start(5)
+        n.mouse = .Here(0)
         n.links[0].returned = 100
         n.links[0].fed = native.now_us()
         let (first, second) = (wire_up(mut n, 0), wire_up(mut n, 1))
         // Its clock is behind the first one's.
         on_input(mut n, 1, wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }, [], native.now_us())?
-        assert !n.links[0].rx.active && n.links[1].rx.active && n.links[1].rx.epoch == 3 && n.links[1].returned == 300
+        assert n.mouse == .Here(1) && n.links[1].rx.epoch == 3 && n.links[1].returned == 300
         assert said() == "crossed in from 10.0.0.3\n"
         assert told(first) is .Some(h) && h.kind == wire.RETURN && h.epoch == 5 && h.along == 100
         assert told(first).is_none() && told(second).is_none()
         // The first one missed that and is still sending: it is told again, and takes nothing back.
         on_input(mut n, 0, wire.Head { kind: wire.INPUT, epoch: 5 }, [], native.now_us())?
-        assert n.links[1].rx.active && !n.links[0].rx.active
+        assert n.mouse == .Here(1)
         assert told(first) is .Some(again) && again.kind == wire.RETURN && again.epoch == 5
     }
 }
@@ -440,22 +447,22 @@ test "a crossing in takes the mouse back from the computer it was away on, which
         let n = live(config.Settings {})
         n.captured = true
         n.tx.start(5, 0)
-        n.to = 0
+        n.mouse = .Away(0)
         let (first, second) = (wire_up(mut n, 0), wire_up(mut n, 1))
         // Its clock is behind ours.
         on_input(mut n, 1, wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }, [], native.now_us())?
-        assert !n.tx.active && !n.captured && n.links[1].rx.active
+        assert n.mouse == .Here(1) && !n.captured
         assert told(first) is .Some(h) && h.kind == wire.BYE && h.epoch == 5
         assert told(first).is_none() && told(second).is_none()
         // When both cross the same edge at once, the newer crossing wins.
         let m = live(config.Settings {})
         m.captured = true
         m.tx.start(5, 0)
-        m.to = 0
+        m.mouse = .Away(0)
         on_input(mut m, 0, wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }, [], native.now_us())?
-        assert m.tx.active && !m.links[0].rx.active
+        assert m.mouse == .Away(0)
         on_input(mut m, 0, wire.Head { kind: wire.INPUT, epoch: 7, along: 300 }, [], native.now_us())?
-        assert !m.tx.active && m.links[0].rx.active
+        assert m.mouse == .Here(0)
     }
 }
 
@@ -466,13 +473,13 @@ test "silence is measured on the computer the crossing is on" {
             let n = live(config.Settings {})
             n.captured = true
             n.tx.start(5, 0)
-            n.to = 0
+            n.mouse = .Away(0)
             n.since = native.now_us()
             n.sent = native.now_us()
             advance_us(600_000)
             n.links[1 - quiet].heard = native.now_us()
             tick(mut n)?
-            assert !n.tx.active == ended
+            assert (n.mouse == .Home) == ended
         }
         assert said().contains("lost 10.0.0.2\n") && !said().contains("lost 10.0.0.3")
     }
@@ -484,18 +491,19 @@ test "quitting ends whichever crossing is on, and tells that computer" {
         let away = live(config.Settings {})
         away.captured = true
         away.tx.start(5, 0)
-        away.to = 1
+        away.mouse = .Away(1)
         let (other, on) = (wire_up(mut away, 0), wire_up(mut away, 1))
         quit(mut away)?
-        assert !away.tx.active && !away.captured
+        assert away.mouse == .Home && !away.captured
         assert told(on) is .Some(h) && h.kind == wire.BYE && h.epoch == 5
         assert told(other).is_none()
         let here = live(config.Settings {})
         here.links[0].rx.start(5)
+        here.mouse = .Here(0)
         here.links[0].returned = 100
         let (driver, idle) = (wire_up(mut here, 0), wire_up(mut here, 1))
         quit(mut here)?
-        assert !here.links[0].rx.active
+        assert here.mouse == .Home
         assert told(driver) is .Some(h) && h.kind == wire.RETURN && h.epoch == 5 && h.along == 100
         assert told(idle).is_none()
     }
@@ -545,9 +553,11 @@ test "a computer not heard from gets a new socket each greeting, and one that is
         n.links[0].heard = native.now_us()
         place(mut n, .Left, Span {})
         n.links[1].rx.start(7)
+        n.mouse = .Here(1)
         tick(mut n)?
         assert socket_of(n.links[0].udp) == first && socket_of(n.links[1].udp) == second && n.s.sockets() == 2
         n.links[1].rx.stop(mut n.ops)
+        n.mouse = .Home
         n.s.disconnect(n.links[0].udp)
         n.links[0].udp = native.Udp.none()
         n.s.close()

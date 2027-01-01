@@ -31,7 +31,6 @@ priv fn ends_at_home(mut n: Node, held: [u32], key: u32) -> bool {
     n.tx.start(1, 0)
     for k in held { let _ = n.tx.press(wire.KEY, k, true, 0) }
     let ends = n.tx.press(wire.KEY, key, true, 10_000)
-    n.tx.active = false
     ends
 }
 
@@ -100,17 +99,18 @@ priv fn cross(mut n: Node, how: str) needs { std.sys.Clock } {
     if how == "out" || how == "captured" { n.captured = true }
     if how == "out" || how == "sending" {
         n.tx.start(5, 0)
-        n.to = 0
+        n.mouse = .Away(0)
     }
     if how == "in" {
         n.links[0].rx.start(5)
+        n.mouse = .Here(0)
         n.links[0].fed = native.now_us()
     }
 }
 
 priv fn uncross(mut n: Node) {
     n.captured = false
-    n.tx.active = false
+    n.mouse = .Home
     n.links[0].rx.stop(mut n.ops)
 }
 
@@ -346,9 +346,9 @@ test "a computer whose edge moved keeps everything but the edge, and the old edg
         tick(mut n)?
         assert n.s.armed() == 0b0100 && said() == "applied the new settings\n"
         on_local(mut n, origin(.Right, 3, 0.0, 10.0))?
-        assert !n.tx.active
+        assert n.mouse == .Home
         on_local(mut n, origin(.Top, 4, 10.0, 0.0))?
-        assert n.tx.active && n.to == 0
+        assert n.mouse == .Away(0)
         n.s.close()
     }
 }
