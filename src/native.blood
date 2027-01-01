@@ -122,8 +122,6 @@ priv const SO_RCVTIMEO: i32 = 20
 priv const SO_SNDTIMEO: i32 = 21
 priv const IPPROTO_IP: i32 = 0
 priv const IP_TOS: i32 = 1
-/// Expedited Forwarding: Wi-Fi sends it from a high-priority queue.
-priv const TOS_EF: i32 = 0xb8
 priv const POLLIN: i16 = 1
 priv const POLLOUT: i16 = 4
 priv const F_GETFD: i32 = 1
@@ -727,10 +725,15 @@ priv fn Session.place_barrier(mut s: Session, d: u64, now: u64) needs { Os, std.
     s.q.push(Event { kind: READY, code: b.len, x: b.x1.to_f64(), y: b.y1.to_f64() }, now)
 }
 
-/// Talk to one peer. Connecting the socket makes the kernel drop packets from anyone else.
-pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16) -> i32 needs { Os } {
+/// The IP TOS byte for a DSCP value: the six bits of DSCP above two bits of ECN, which we leave 0.
+priv fn tos(dscp: u8) -> i32 { dscp.to_i32() << 2 }
+
+/// Talk to one peer on `port`, marking each packet with `dscp`, 0 to 63 (46 is Expedited Forwarding,
+/// which Wi-Fi sends from a high-priority queue). Connecting the socket makes the kernel drop packets
+/// from anyone else.
+pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> i32 needs { Os } {
     s.udp = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return -1 }
-    let _ = std.os.Libc.setsockopt(s.udp, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: TOS_EF }, 4) ?? 0
+    let _ = std.os.Libc.setsockopt(s.udp, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: tos(dscp) }, 4) ?? 0
     let port_be = std.os.htons(port)
     if (try std.os.Libc.bind(s.udp, std.os.sockaddr_in(port_be, 0), 16)).is_err() { return -1 }
     if (try std.os.Libc.connect(s.udp, std.os.sockaddr_in(port_be, std.os.htonl(ip.bits())), 16)).is_err() { return -1 }

@@ -49,3 +49,10 @@ test "a reply without a keyboard list is not understood, and an empty list has n
     assert locks_of("{\"keyboards\": []}") == (0, true)
     assert locks_of("{\"keyboards\": [{\"name\": \"kb\", \"capsLock\": true") == (0, true)
 }
+
+test "the TOS byte is the DSCP shifted past the two ECN bits" {
+    assert tos(46) == 0xb8
+    assert tos(0) == 0
+    assert tos(63) == 0xfc
+    assert tos(8) == 0x20
+}

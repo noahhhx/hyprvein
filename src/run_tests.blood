@@ -83,3 +83,125 @@ test "a flood of datagrams is handled a burst at a time" {
         assert quiet == 0
     }
 }
+
+priv fn advance_us(us: u64) needs { std.sys.Clock.TestControl } {
+    std.sys.Clock.Test.advance(std.time.Duration { ns: (us * 1000).to_i64() })
+}
+
+/// A node that is sending a crossing, with nothing pending, as of `now`.
+priv fn crossing(cfg: config.Settings, now: u64) -> Node {
+    let n = idle()
+    n.cfg = cfg.clone()
+    n.ready = true
+    n.captured = true
+    n.heard = now
+    n.since = now
+    n.sent = now
+    n.greeted = now
+    n.tx.start(1, 0)
+    n
+}
+
+test "a crossing ends when the peer has been silent for the configured return timeout" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        for (return_us, ended) in [(250_000u64, true), (500_000, false), (1_000_000, false)] {
+            let n = crossing(config.Settings { return_us }, native.now_us())
+            advance_us(400_000)
+            tick(mut n)?
+            assert !n.tx.active == ended
+        }
+        // The same node with the same silence, a little longer, goes home under the default.
+        let n = crossing(config.Settings {}, native.now_us())
+        advance_us(499_000)
+        tick(mut n)?
+        assert n.tx.active
+        advance_us(2_000)
+        tick(mut n)?
+        assert !n.tx.active
+    }
+}
+
+test "a crossing to us ends on the same timeout" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        for (return_us, ended) in [(250_000u64, true), (500_000, false)] {
+            let n = idle()
+            n.cfg = config.Settings { return_us }
+            n.rx.start(5)
+            n.fed = native.now_us()
+            n.greeted = native.now_us()
+            advance_us(400_000)
+            tick(mut n)?
+            assert !n.rx.active == ended
+        }
+    }
+}
+
+test "unacked input is sent again after the configured resend wait" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        for (resend_us, resent) in [(1_000u64, true), (5_000, true), (10_000, false), (50_000, false)] {
+            let n = crossing(config.Settings { resend_us }, native.now_us())
+            n.tx.event(native.KEY, 30, 1, 0)
+            assert n.tx.pending()
+            let before = n.sent
+            advance_us(6_000)
+            tick(mut n)?
+            assert (n.sent != before) == resent
+        }
+        // With nothing unacked it is the beat that speaks, which is not configurable.
+        let n = crossing(config.Settings { resend_us: 1_000 }, native.now_us())
+        let before = n.sent
+        advance_us(50_000)
+        tick(mut n)?
+        assert n.sent == before
+        advance_us(60_000)
+        tick(mut n)?
+        assert n.sent != before
+    }
+}
+
+test "the edge goes offline after the configured silence" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        for (offline_us, armed) in [(2_000_000u64, false), (3_000_000, true), (10_000_000, true)] {
+            let n = idle()
+            n.cfg = config.Settings { offline_us }
+            n.ready = true
+            n.heard = native.now_us()
+            n.greeted = native.now_us()
+            tick(mut n)?
+            assert n.armed
+            advance_us(2_500_000)
+            tick(mut n)?
+            assert n.armed == armed
+        }
+    }
+}
+
+test "the wait between wakes follows the configured resend, and the beat is not configurable" {
+    let n = crossing(config.Settings { resend_us: 1_000 }, 0)
+    n.tx.event(native.KEY, 30, 1, 0)
+    assert patience(n) == 1
+    n.cfg.resend_us = 10_000
+    assert patience(n) == 10
+    n.cfg.resend_us = 50_000
+    assert patience(n) == 50
+    // Nothing unacked: the beat, 100 ms, whatever the resend.
+    let quiet = crossing(config.Settings { resend_us: 1_000 }, 0)
+    assert patience(quiet) == 100
+    // Not crossing at all.
+    assert patience(idle()) == 500
+    // A key release waiting out the repeat window wants a wake at once.
+    let held = crossing(config.Settings { resend_us: 50_000 }, 0)
+    held.tx.press(native.KEY, 30, true, 0)
+    held.tx.press(native.KEY, 30, false, 10)
+    assert patience(held) == 1
+}
+
+test "the default timings are the ones both computers were built around" {
+    let c = config.Settings {}
+    assert c.resend_us == 10_000 && c.return_us == 500_000 && c.offline_us == 3_000_000
+    assert patience(crossing(c, 0)) == 100
+}
