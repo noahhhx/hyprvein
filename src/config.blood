@@ -95,8 +95,9 @@ priv fn Table.sub(mut t: Table, key: str) -> Option<Table> fails { Problem } {
     .Some(Table { v, path: t.name(key) })
 }
 
-/// Fail on any key that no reader took.
-priv fn Table.done(t: Table) fails { Problem } {
+/// Add the keys the readers took to `known`, then fail on any other key in the table.
+priv fn Table.done(t: Table, mut known: Vec<str>) fails { Problem } {
+    for key in t.used { known.push(t.name(key)) }
     let .Table(entries) = t.v else { return }
     for e in entries {
         if t.used.contains(e.key) { continue }
@@ -105,10 +106,10 @@ priv fn Table.done(t: Table) fails { Problem } {
     }
 }
 
-priv fn peer_of(mut t: Table) -> Peer fails { Problem } {
+priv fn peer_of(mut t: Table, mut known: Vec<str>) -> Peer fails { Problem } {
     let at = t.text("address")?
     let edge = t.text("edge")?
-    t.done()?
+    t.done(mut known)?
     let .Some(a) = at else { fail Problem { why: "${t.name("address")} is required: the computer's IP address, like \"192.168.1.20\"" } }
     let .Some(e) = edge else { fail Problem { why: "${t.name("edge")} is required: left, right, top or bottom" } }
     let address = std.sys.Ipv4Addr.parse(a) catch {
@@ -121,7 +122,7 @@ priv fn peer_of(mut t: Table) -> Peer fails { Problem } {
 }
 
 /// The `[[peers]]`, of which there can be one for now.
-priv fn peers_of(mut root: Table) -> Vec<Peer> fails { Problem } {
+priv fn peers_of(mut root: Table, mut known: Vec<str>) -> Vec<Peer> fails { Problem } {
     let .Some(v) = root.take("peers") else { return [] }
     let .Array(items) = v else { fail root.wrong("peers", "a list of tables, each written [[peers]]", v) }
     if items.len() > 1 {
@@ -132,7 +133,7 @@ priv fn peers_of(mut root: Table) -> Vec<Peer> fails { Problem } {
         let name = "peers[$i]"
         let .Table(_) = items[i] else { fail Problem { why: "$name must be a table, written [[peers]], not ${describe(items[i].clone())}" } }
         let t = Table { v: items[i].clone(), path: name }
-        peers.push(peer_of(mut t)?)
+        peers.push(peer_of(mut t, mut known)?)
     }
     peers
 }
@@ -147,37 +148,44 @@ priv fn Table.millis(mut t: Table, key: str, lo: i64, hi: i64) -> Option<u64> fa
 
 /// The settings the text of a config file says, and the defaults for what it leaves out.
 pub fn parse(text: str) -> Settings fails { Problem } {
+    let known: Vec<str> = []
+    parse_noting(text, mut known)?
+}
+
+/// `parse`, which also lists in `known` every setting it takes in the tables that `text` has, and
+/// every table it takes at all.
+priv fn parse_noting(text: str, mut known: Vec<str>) -> Settings fails { Problem } {
     let doc = toml.parse(text) catch { e => fail Problem { why: "line ${e.line}, column ${e.col}: ${e.msg}" } }
     let s = Settings {}
     let root = Table { v: doc, path: "" }
-    s.peers = peers_of(mut root)?
+    s.peers = peers_of(mut root, mut known)?
     if root.sub("keys")? is .Some(keys) {
         if keys.text("release")? is .Some(r) {
             s.home = hyprvein.chord.parse(r) catch { hyprvein.chord.Bad { why } => fail Problem { why: "keys.release $why" } }
         }
-        keys.done()?
+        keys.done(mut known)?
     }
     if root.sub("network")? is .Some(net) {
         if net.int("port", 1, 65535)? is .Some(n) { s.port = n.to_u16() }
         if net.int("dscp", 0, 63)? is .Some(n) { s.dscp = n.to_u8() }
-        net.done()?
+        net.done(mut known)?
     }
     if root.sub("timeouts")? is .Some(timeouts) {
         if timeouts.millis("resend_ms", 1, 50)? is .Some(us) { s.resend_us = us }
         if timeouts.millis("return_ms", 250, 10_000)? is .Some(us) { s.return_us = us }
         if timeouts.millis("offline_ms", 2000, 60_000)? is .Some(us) { s.offline_us = us }
-        timeouts.done()?
+        timeouts.done(mut known)?
     }
     if root.sub("performance")? is .Some(perf) {
         if perf.flag("spin")? is .Some(b) { s.spin = b }
-        perf.done()?
+        perf.done(mut known)?
     }
     if root.sub("log")? is .Some(log) {
         if log.flag("crossings")? is .Some(b) { s.crossings = b }
         if log.flag("stats")? is .Some(b) { s.stats = b }
-        log.done()?
+        log.done(mut known)?
     }
-    root.done()?
+    root.done(mut known)?
     if s.return_us >= s.offline_us {
         fail Problem { why: "timeouts.return_ms (${s.return_us / 1000}) must be less than timeouts.offline_ms (${s.offline_us / 1000})" }
     }
