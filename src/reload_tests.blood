@@ -64,6 +64,24 @@ test "a hotkey changed in the file takes effect at the next crossing, without a 
     }
 }
 
+test "two wakes close together are one look, so a file must stay the same for a while to settle" {
+    let env = xdg()
+    provide { std.sys.MemFs(), native.Os, std.sys.Clock.Test, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        write_file(CONF, RIGHT)
+        let n = idle()
+        let r = started(mut n, words([]))
+        write_file(CONF, "$RIGHT$ALT_Q")
+        assert !look(mut n, mut r)?
+        for _ in 0..10 {
+            advance_us(1_000)
+            assert !look(mut n, mut r)?
+        }
+        advance_us(LOOK_US)
+        assert look(mut n, mut r)?
+    }
+}
+
 test "every other setting changes too, and the words on the command line stay" {
     let env = xdg()
     provide { std.sys.MemFs(), native.Os, std.sys.Clock.Test, std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
@@ -406,14 +424,22 @@ test "a new port gives every computer a new socket, and lets the old port go" {
         advance_us(10_000_000)
         pair_with(["127.0.0.2", "127.0.0.3"])?
         let (n, r) = lively("${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}", 47_333)?
-        let (first, second, heard) = (n.links[0].udp, n.links[1].udp, n.links[0].heard)
+        let (first, second) = (n.links[0].udp, n.links[1].udp)
+        tick(mut n)?
+        assert n.s.armed() == 0b0011
+        std.sys.Stdio.Capture.clear_stdout()
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}[network]\nport = 47334\n")
         assert looks(mut n, mut r, 2)?
         // Two sockets, never more, none of them the old ones; the rest of each link is as it was.
         assert n.links.len() == 2 && n.s.sockets() == 2 && n.links[0].udp != first && n.links[1].udp != second
         assert first.dscp() == 0 && second.dscp() == 0 && n.links[0].udp.dscp() == 46
-        assert n.links[0].heard == heard && n.cfg.port == 47_334
-        assert said() == "applied the new settings\n"
+        assert n.cfg.port == 47_334 && said() == "applied the new settings\n"
+        // Nobody has been heard on the new port, so no edge captures until somebody is.
+        tick(mut n)?
+        assert n.s.armed() == 0
+        n.links[0].heard = native.now_us()
+        tick(mut n)?
+        assert n.s.armed() == 0b0010
         // The old port is free, the new one is ours.
         let free = native.Session.new(0)
         assert free.connect(ip("127.0.0.4"), 47_333, 0).is_some()

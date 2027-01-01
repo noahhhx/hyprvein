@@ -116,16 +116,14 @@ priv fn write_file(path: str, text: str) needs { std.sys.Fs } {
     std.sys.Fs.write(path, std.bytes.of_str(text)) ?? ()
 }
 
-/// `resolved` with these as the environment, and why it fails, if it does.
+/// `resolve` with these as the environment: the settings, the warnings, and why it fails, if it does.
 priv fn resolving(vars: [(str, str)], file: Option<str>, named: Vec<str>) -> (config.Settings, Vec<str>, str) needs { std.sys.Fs } {
     let env = std.sys.EnvMap.from(vars) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(move env) } {
-        try {
-            let (cfg, warnings) = resolved(file, named)?
-            (cfg, warnings, "")
-        } catch {
-            Failed { why } => (config.Settings {}, [], why.clone()),
-            BadEdge { name } => (config.Settings {}, [], "unknown edge: $name"),
+        let l = resolve(file, named)
+        match l.found {
+            .Settings(cfg) => (cfg.clone(), l.warnings.clone(), ""),
+            .Wrong(why) => (config.Settings {}, l.warnings.clone(), why.clone()),
         }
     }
 }
@@ -161,7 +159,7 @@ test "what share runs with has the errors that hyprvein config has, and the warn
         let (_, _, alone) = resolving([], .Some(f.clone()), words([]))
         assert alone.contains("no computer to share with") && alone.contains(f)
         let (_, _, edge) = resolving([], .Some(f.clone()), words(["middle", "10.0.0.2"]))
-        assert edge == "unknown edge: middle"
+        assert edge == "unknown edge: middle (use left, right, top or bottom)"
         // A directory where the first file should be cannot be read: skipped, with a warning.
         let bad = t.join("a/hyprvein/config.toml")?
         std.sys.Fs.make_dir_all(bad)?
@@ -170,6 +168,9 @@ test "what share runs with has the errors that hyprvein config has, and the warn
         let (cfg, warnings, fine) = resolving([("XDG_CONFIG_HOME", t.join("a")?), ("XDG_CONFIG_DIRS", t.join("b")?)], .None, words([]))
         assert fine == "" && cfg.peers.len() == 1
         assert warnings.len() == 1 && warnings[0].starts_with("ignoring $bad: cannot be read")
+        // With no other file there is nobody to share with, and the warning is what explains it.
+        let (_, skipped, nobody) = resolving([("XDG_CONFIG_HOME", t.join("a")?), ("XDG_CONFIG_DIRS", t.join("none")?)], .None, words([]))
+        assert nobody.contains("no computer to share with") && skipped.len() == 1 && skipped[0].starts_with("ignoring $bad: cannot be read")
     }
 }
 
