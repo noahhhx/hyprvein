@@ -16,7 +16,7 @@
         <link rel="prev" href="../install/">
       
       
-        <link rel="next" href="../design/">
+        <link rel="next" href="../config/">
       
       
         
@@ -428,11 +428,40 @@
   
   
   
+    <li class="md-nav__item">
+      <a href="../config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
     
     
       
         
           
+        
+      
         
       
         
@@ -453,7 +482,7 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
         
           
           <div class="md-nav__link md-nav__container">
@@ -475,14 +504,14 @@
             </a>
             
               
-              <label class="md-nav__link " for="__nav_4" id="__nav_4_label" tabindex="0">
+              <label class="md-nav__link " for="__nav_5" id="__nav_5_label" tabindex="0">
                 <span class="md-nav__icon md-icon"></span>
               </label>
             
           </div>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -537,6 +566,34 @@
     
   
     Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration format
   
 
     
@@ -784,11 +841,13 @@ hyprvein<span class="w"> </span>share<span class="w"> </span>left<span class="w"
 </code></pre></div>
 <p>Push the cursor through that edge. It appears on the other computer, at the same point along the edge. Everything you type goes there too, shortcuts included. Buttons and scrolling work as well.</p>
 <p>The edge can be <code>left</code>, <code>right</code>, <code>top</code> or <code>bottom</code>.</p>
+<p>To stop typing these, put them in the <a href="../config/">config file</a>. Then run <code>hyprvein share</code> alone.</p>
 <h2 id="bring-the-cursor-back">Bring the cursor back</h2>
-<p>Press <strong>Ctrl+Super+Escape</strong>, with either left or right Ctrl and Super. The cursor returns to the computer whose mouse and keyboard you are using. Pushing the cursor back through the edge it came in by works too.</p>
+<p>Press <strong>Ctrl+Super+Escape</strong>, with either left or right Ctrl and Super. The cursor returns to the computer whose mouse and keyboard you are using. Pushing the cursor back through the edge it came in by works too. You can <a href="../config/#keys-for-release">choose another hotkey</a>.</p>
 <h2 id="reference">Reference</h2>
-<div class="highlight"><pre><span></span><code>hyprvein pair PEER_IP
-hyprvein share EDGE PEER_IP [spin] [stats]
+<div class="highlight"><pre><span></span><code>hyprvein [--config FILE] pair [PEER_IP]
+hyprvein [--config FILE] share [EDGE PEER_IP] [spin] [stats]
+hyprvein [--config FILE] config
 hyprvein bench N [spin]
 </code></pre></div>
 <table>
@@ -800,12 +859,20 @@ hyprvein bench N [spin]
 </thead>
 <tbody>
 <tr>
+<td><code>--config</code></td>
+<td>Use the settings in <code>FILE</code>.</td>
+</tr>
+<tr>
 <td><code>pair</code></td>
-<td>Pair with the computer at <code>PEER_IP</code>. Run it on both.</td>
+<td>Pair with the computer at <code>PEER_IP</code>, or the one in the config file. Run it on both.</td>
 </tr>
 <tr>
 <td><code>share</code></td>
-<td>Move the cursor to <code>PEER_IP</code> when it goes through <code>EDGE</code>. The keyboard follows the cursor.</td>
+<td>Move the cursor to <code>PEER_IP</code> when it goes through <code>EDGE</code>. The keyboard follows the cursor. Without them, use the config file.</td>
+</tr>
+<tr>
+<td><code>config</code></td>
+<td>Check the config file and print the settings in use.</td>
 </tr>
 <tr>
 <td><code>bench</code></td>
@@ -823,8 +890,8 @@ hyprvein bench N [spin]
 </table>
 <h2 id="when-something-goes-wrong">When something goes wrong</h2>
 <p><strong>The address of a computer changed.</strong> Pairing goes by address. Pair again.</p>
-<p><strong>The peer went silent.</strong> After 0.5 seconds the mouse returns, and held buttons and keys are released. After 3 seconds the edge stops capturing until the peer is back.</p>
-<p><strong>Nothing connects.</strong> Open UDP port 4343 on both computers.</p>
+<p><strong>The peer went silent.</strong> After 0.5 seconds the mouse returns, and held buttons and keys are released. After 3 seconds the edge stops capturing until the peer is back. Both times are <a href="../config/#settings">settings</a>.</p>
+<p><strong>Nothing connects.</strong> Open UDP port 4343 on both computers. If you set another port, set it on both.</p>
 <p><strong>You changed the keyboard layout.</strong> hyprvein reads the layout once, at start. Restart it.</p>
 
 
@@ -872,13 +939,13 @@ hyprvein bench N [spin]
         
         
           
-          <a href="../design/" class="md-footer__link md-footer__link--next" aria-label="Next: Design">
+          <a href="../config/" class="md-footer__link md-footer__link--next" aria-label="Next: Configuration">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Design
+                Configuration
               </div>
             </div>
             <div class="md-footer__button md-icon">

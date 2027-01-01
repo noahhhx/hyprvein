@@ -324,11 +324,40 @@
   
   
   
+    <li class="md-nav__item">
+      <a href="../config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
     
     
       
         
           
+        
+      
         
       
         
@@ -349,7 +378,7 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
         
           
           <div class="md-nav__link md-nav__container">
@@ -371,14 +400,14 @@
             </a>
             
               
-              <label class="md-nav__link " for="__nav_4" id="__nav_4_label" tabindex="0">
+              <label class="md-nav__link " for="__nav_5" id="__nav_5_label" tabindex="0">
                 <span class="md-nav__icon md-icon"></span>
               </label>
             
           </div>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_4">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -433,6 +462,34 @@
     
   
     Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/config/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Configuration format
   
 
     
@@ -795,10 +852,13 @@
 <h2 id="unreleased">Unreleased</h2>
 <h3 id="added">Added</h3>
 <ul>
+<li>A config file, <code>~/.config/hyprvein/config.toml</code>. It sets the other computer, its edge, the hotkey, the port, timeouts and more. With it, <code>hyprvein pair</code> and <code>hyprvein share</code> need no arguments. See <a href="https://noahhhx.github.io/hyprvein/latest/config/">Configuration</a>.</li>
+<li><code>hyprvein config</code> checks the file and prints every setting in use. <code>--config FILE</code> uses another file.</li>
 <li>Documentation at <a href="https://noahhhx.github.io/hyprvein/">https://noahhhx.github.io/hyprvein/</a>, with a version for each release.</li>
 </ul>
 <h3 id="changed">Changed</h3>
 <ul>
+<li><code>hyprvein share</code> refuses words it doesn't know. It used to ignore them.</li>
 <li>hyprvein no longer needs libei or libwayland-client. It now talks to Hyprland directly, and all its C code is gone. libxkbcommon is the only library it needs besides glibc.</li>
 </ul>
 <h2 id="001-2026-12-31"><a href="https://github.com/noahhhx/hyprvein/releases/tag/v0.0.1">0.0.1</a> - 2026-12-31</h2>
