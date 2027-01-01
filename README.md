@@ -1,4 +1,4 @@
-# <img src="docs/assets/logo.svg" height="28" align="center" alt=""> hyprvein
+# <img src="docs/assets/logo.svg" height="26" alt=""> hyprvein
 
 Share one mouse and keyboard between Hyprland computers. Push the cursor off the edge of one screen
 and it appears on the next. Everything you type follows it, shortcuts included.
