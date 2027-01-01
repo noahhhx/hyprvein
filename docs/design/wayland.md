@@ -36,7 +36,7 @@ Like libei, it holds input until its device's frame and stamps it with the frame
 
 ## Sockets to the peers
 
-Each peer has its own UDP socket, all on the same port and connected to that peer's address. The first is bound without `SO_REUSEADDR`, which is set on it afterwards. The others set it before they bind. So a second hyprvein, or `hyprvein pair`, still finds the port taken, and the sockets share it.
+Each peer has its own UDP socket, all on the same port and connected to that peer's address. Sharing it takes `SO_REUSEADDR`, which is on only while another of them is being bound. So a second hyprvein, or `hyprvein pair`, finds the port taken.
 
 `wait` polls every socket in one call. It says only that some packet is waiting, and the event loop reads each socket until it is empty, at most 64 packets each.
 

@@ -267,9 +267,9 @@ priv fn on_input(mut n: Node, i: u64, head: wire.Head, data: [u8], now: u64) nee
     if head.epoch != n.links[i].rx.epoch {
         // Late packets of an older crossing, unless the peer's clock went back.
         if head.epoch < n.links[i].rx.epoch && now - n.links[i].fed < n.cfg.offline_us { return }
-        // Both crossed at once, or another computer's mouse is here: the newer one wins.
-        if n.tx.active && n.tx.epoch > head.epoch { return }
-        if here(n) is .Some(j) && j != i && n.links[j].rx.epoch > head.epoch { return }
+        // Both crossed the same edge at once: the newer one wins. Between other computers the last to
+        // arrive wins, because a clock that is behind would otherwise lock its computer out.
+        if n.tx.active && n.to == i && n.tx.epoch > head.epoch { return }
         if n.tx.active && n.to != i { send_bye(mut n) }
         if here(n) is .Some(j) && j != i { give_back(mut n, j)? }
         n.links[i].rx.stop(mut n.ops)

@@ -1,7 +1,7 @@
 namespace hyprvein.native
 
 /// The fake compositor's calls, made from its own thread.
-priv shareable extern service Wire {
+pub shareable extern service Wire {
     fn socketpair(domain: i32, ty: i32, proto: i32, @ptr mut fds: [i32]) -> i32 fails { std.os.Errno } = "socketpair"
     fn send(fd: i32, data: [u8], flags: i32) -> i64 fails { std.os.Errno } = "send"
     fn recv(fd: i32, mut data: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
@@ -537,6 +537,13 @@ test "peers share one port and each hears only its own, and nobody else can take
         let port: u16 = 47_311
         let s = Session.new(0)
         let (.Some(a), .Some(b)) = (s.connect(addr("127.0.0.2"), port, 0), s.connect(addr("127.0.0.3"), port, 0)) else { assert false }
+        // Not even a program that offers to share the port gets it.
+        let greedy = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0)?
+        share_port([greedy], true)
+        assert (try std.os.Libc.bind(greedy, std.os.sockaddr_in(std.os.htons(port), 0), 16)).is_err()
+        close_fd(greedy)
+        // The peers are on this computer too, so here they need the port shared.
+        share_port(s.udps, true)
         let (from_a, from_b) = (peer_socket("127.0.0.2", port), peer_socket("127.0.0.3", port))
         let _ = std.os.Libc.write(from_b, b"b") ?? 0
         let _ = std.os.Libc.write(from_a, b"a") ?? 0
@@ -550,6 +557,7 @@ test "peers share one port and each hears only its own, and nobody else can take
         let _ = std.os.Libc.write(from_c, b"c") ?? 0
         assert a.recv(mut buf) == 0 && b.recv(mut buf) == 0
 
+        share_port(s.udps, false)
         // A second hyprvein, or `hyprvein pair`, finds the port taken.
         let second = Session.new(0)
         assert second.connect(addr("127.0.0.5"), port, 0).is_none()
@@ -565,4 +573,11 @@ test "peers share one port and each hears only its own, and nobody else can take
         assert again.connect(addr("127.0.0.2"), port, 0).is_some()
         again.close()
     }
+}
+
+/// A socket to a peer, and the peer's end of it.
+pub fn udp_pair() -> (Udp, Udp) needs { Wire } {
+    let fds: [i32; 2] = [-1; 2]
+    let _ = Wire.socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, mut fds) ?? -1
+    (Udp { fd: fds[0] }, Udp { fd: fds[1] })
 }

@@ -160,7 +160,10 @@ priv fn run_pair(l: config.Loaded, words: Vec<str>) needs { std.sys.Stdio, std.s
 /// The computers `share` is for: the one named on the command line instead of the file, or else
 /// every one in the file.
 priv fn shared_with(l: config.Loaded, named: Vec<str>) -> Vec<config.Peer> fails { Failed, BadEdge } {
-    if named.len() == 2 { return [config.Peer { address: address(named[1])?, edge: Edge.parse(named[0])? }] }
+    if named.len() == 2 { 
+        let edge = Edge.parse(named[0])?
+        return [config.Peer { address: address(named[1])?, edge }]
+     }
     if !named.is_empty() { fail Failed { why: USAGE } }
     configured(l, "share with", "share EDGE PEER_IP")?
 }
