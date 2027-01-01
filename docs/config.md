@@ -10,7 +10,7 @@ edge = "right"
 
 Then `hyprvein pair` and `hyprvein share` need no arguments.
 
-Save the file while `hyprvein share` runs, and it applies the change. There is no restart. See [Changing the file](#changing-the-file).
+You can [change the file](#changing-the-file) while `hyprvein share` runs.
 
 ## Several computers
 
@@ -34,23 +34,14 @@ edge = "left"
 
 ## Changing the file
 
-hyprvein looks at the file a few times a second and applies what it finds. Every setting changes without a restart, the computers and their edges too.
+`hyprvein share` applies changes when you save the file. Every setting changes without a restart, including the computers and their edges. It prints `applied the new settings`.
 
-- **It waits for the end of a crossing.** While the cursor is on another computer, or theirs is here, hyprvein doesn't read the file. So the hotkey or a timeout never changes under your hands. The change applies after the crossing ends.
-- **It waits for the file to settle.** A change is made when two looks in a row find the same file. An editor that is halfway through saving can't confuse it.
-- **A mistake keeps the old settings.** hyprvein prints the error, the same one `hyprvein config` prints, then `keeping the old settings`. It says this once. Fix the file and it carries on.
-- **A good change prints `applied the new settings`.** Changing only a comment prints nothing.
-- **Words on the command line still win.** If you started with `hyprvein share stats`, or named an edge and an address, they still apply after a change in the file.
-- **It finds the file however you change it.** An editor that replaces the file, a link into `/nix/store` that now points elsewhere, and a file that appears earlier in [the search order](#where-the-file-can-be) all count.
-- **A computer whose address stays keeps its connection**, even if its edge changes. A computer you add is waited for, as at start. One you remove is let go, and its edge stops capturing.
+- During a crossing, the change waits until the cursor is back. The hotkey and the timeouts never change while you use another computer.
+- If the file has a mistake, hyprvein prints the same error as `hyprvein config` and keeps the old settings.
+- [Words on the command line](#command-line) still win over the file.
+- Change `port` on every computer. Computers with different ports can't hear each other.
 
-A new computer must be paired first. `hyprvein pair` can't run while `hyprvein share` runs, because both use the port. So pair before you add the computer to the file: stop `hyprvein share`, pair, and start it again. Or run `hyprvein --config FILE pair` on both computers, with a `FILE` that sets another `port`. If you add a computer that is not paired, hyprvein says `not paired with` that address and keeps the old settings. It tries again at every look, so it applies the change once the pairing exists.
-
-If a change can't be made for another reason, such as a `port` that another program uses, hyprvein says so once in the same way, and keeps trying.
-
-Changing `port` has to happen on both computers. Until both have the same port, they can't hear each other.
-
-Signals are unchanged. `SIGHUP` still ends hyprvein, as `SIGINT` and `SIGTERM` do.
+Pair with a new computer before you add it to the file. `hyprvein pair` and `hyprvein share` use the same port, so stop `hyprvein share` first. If the file names a computer that isn't paired, hyprvein says so and keeps the old settings.
 
 ## Check the file
 
