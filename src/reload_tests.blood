@@ -29,8 +29,8 @@ priv fn looks(mut n: Node, mut r: Reload, k: u64) -> bool needs { native.Os, std
 
 priv fn ends_at_home(mut n: Node, held: [u32], key: u32) -> bool {
     n.tx.start(1, 0)
-    for k in held { let _ = n.tx.press(native.KEY, k, true, 0) }
-    let ends = n.tx.press(native.KEY, key, true, 10_000)
+    for k in held { let _ = n.tx.press(wire.KEY, k, true, 0) }
+    let ends = n.tx.press(wire.KEY, key, true, 10_000)
     n.tx.active = false
     ends
 }

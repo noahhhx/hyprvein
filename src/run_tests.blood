@@ -141,7 +141,7 @@ test "unacked input is sent again after the configured resend wait" {
         advance_us(10_000_000)
         for (resend_us, resent) in [(1_000u64, true), (5_000, true), (10_000, false), (50_000, false)] {
             let n = crossing(config.Settings { resend_us }, native.now_us())
-            n.tx.event(native.KEY, 30, 1, 0)
+            n.tx.event(wire.KEY, 30, 1, 0)
             assert n.tx.pending()
             let before = n.sent
             advance_us(6_000)
@@ -180,7 +180,7 @@ test "the edge goes offline after the configured silence" {
 
 test "the wait between wakes follows the configured resend, and the beat is not configurable" {
     let n = crossing(config.Settings { resend_us: 1_000 }, 0)
-    n.tx.event(native.KEY, 30, 1, 0)
+    n.tx.event(wire.KEY, 30, 1, 0)
     assert patience(n) == 1
     n.cfg.resend_us = 10_000
     assert patience(n) == 10
@@ -193,8 +193,8 @@ test "the wait between wakes follows the configured resend, and the beat is not 
     assert patience(idle()) == 250
     // A key release waiting out the repeat window wants a wake at once.
     let held = crossing(config.Settings { resend_us: 50_000 }, 0)
-    held.tx.press(native.KEY, 30, true, 0)
-    held.tx.press(native.KEY, 30, false, 10)
+    held.tx.press(wire.KEY, 30, true, 0)
+    held.tx.press(wire.KEY, 30, false, 10)
     assert patience(held) == 1
 }
 
@@ -299,7 +299,7 @@ test "while a computer's mouse is here only its edge is armed" {
     }
 }
 
-priv fn origin(edge: Edge, id: u32, x: f64, y: f64) -> native.Event { native.Event { kind: native.ORIGIN, code: id, x, y, edge: edge.code() } }
+priv fn origin(edge: Edge, id: u32, x: f64, y: f64) -> native.Event { native.Event { what: .Origin { edge, id, x, y } } }
 
 test "a crossing goes out to the computer on the edge that was crossed, and lands by that edge's screen" {
     provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
@@ -345,7 +345,7 @@ test "the barrier of an edge nobody shares through is remembered, but never arme
         n.links[0].greeted = native.now_us()
         // Hyprland reports all four barriers, whatever we asked to arm.
         for edge in [Edge.Left, Edge.Right, Edge.Top, Edge.Bottom] {
-            on_local(mut n, native.Event { kind: native.READY, code: 500, x: 10.0, y: 20.0, edge: edge.code() })?
+            on_local(mut n, native.Event { what: .Ready { edge, x: 10.0, y: 20.0, len: 500 } })?
             assert n.spans[edge.code().to_u64()] == .Some(Span { x: 10.0, y: 20.0, len: 500.0 })
         }
         tick(mut n)?
@@ -368,7 +368,7 @@ test "an ack or a return counts only from the computer the crossing is on" {
         n.captured = true
         n.tx.start(5, 0)
         n.to = 1
-        n.tx.event(native.KEY, 30, 1, 0)
+        n.tx.event(wire.KEY, 30, 1, 0)
         let out = std.bytes.Bytes.new()
         n.tx.packet(true, mut out)
         let ack = packet(wire.Head { kind: wire.ACK, epoch: 5, seq: 1, along: 1 })

@@ -5,41 +5,36 @@
 /// Requests queue in one buffer and go out in one `send` per flush.
 namespace hyprvein.native
 
+/// What Hyprland or EI told us.
+@derive(Copy, Eq, Show)
+pub enum What {
+    /// The barrier on `edge` is placed: `x`, `y` is where it starts and `len` how long it is.
+    Ready { edge: hyprvein.Edge, x: f64, y: f64, len: u32 }
+    /// Motion after this belongs to activation `id`. May come before its `Origin`.
+    Enter { id: u32 }
+    /// Capture ended.
+    Leave { id: u32 }
+    /// Capture began through the barrier on `edge`, with the cursor crossing at `x`, `y`.
+    Origin { edge: hyprvein.Edge, id: u32, x: f64, y: f64 }
+    Motion { dx: f64, dy: f64 }
+    /// `code` is an evdev button.
+    Button { code: u32, down: bool }
+    /// `code` is an evdev key.
+    Key { code: u32, down: bool }
+    Scroll { dx: f64, dy: f64, wheel: bool }
+    /// Whether each axis stopped.
+    ScrollStop { x: bool, y: bool }
+    /// Hyprland replaced the keyboard mid-capture: no more keys until the next one.
+    KeysLost
+}
+
 @derive(Copy, Eq, Show)
 pub struct Event {
-    pub kind: u32 = 0
-    pub code: u32 = 0
-    pub x: f64 = 0.0
-    pub y: f64 = 0.0
+    pub what: What
     /// The compositor's CLOCK_MONOTONIC stamp, in microseconds; 0 if none.
     pub sent_us: u64 = 0
     pub recv_us: u64 = 0
-    /// The edge the barrier is on, for `READY` and `ORIGIN`: 0 left, 1 right, 2 top, 3 bottom.
-    pub edge: u32 = 0
 }
-
-/// Barrier placed. `x`, `y`: its start; `code`: its length.
-pub const READY: u32 = 1
-/// Motion after this belongs to activation `code`. May come before its `ORIGIN`.
-pub const ENTER: u32 = 2
-/// Capture ended. `code`: activation id.
-pub const LEAVE: u32 = 3
-/// Capture began through the barrier on `edge`. `x`, `y`: where the cursor crossed; `code`: activation id.
-pub const ORIGIN: u32 = 4
-/// `x`, `y`: the delta.
-pub const MOTION: u32 = 5
-/// `code`: evdev button; `x`: 1 pressed, 0 released.
-pub const BUTTON: u32 = 6
-/// `x`, `y`: the delta; `code`: 1 for a wheel.
-pub const SCROLL: u32 = 7
-/// `x`, `y`: 1 for each axis that stopped.
-pub const SCROLL_STOP: u32 = 8
-/// `code` is the evdev key and `x` is 1 for a press, as for `BUTTON`.
-pub const KEY: u32 = 9
-/// Only ever sent to the peer: `a` has bit 0 for Caps Lock and bit 1 for Num Lock.
-pub const LOCKS: u32 = 10
-/// Hyprland replaced the keyboard mid-capture: no more keys until the next one.
-pub const KEYS_LOST: u32 = 11
 
 pub const HAS_INPUT: i32 = 1
 pub const HAS_PACKET: i32 = 2
@@ -53,7 +48,7 @@ pub const QUEUE: u64 = 256
 pub const EDGES: u32 = 0b1111
 
 pub struct Queue {
-    priv items: Vec<Event>
+    priv items: Vec<Option<Event>>
     priv head: u64 = 0
     priv tail: u64 = 0
     /// An event found the queue full. The reader stopped reading, and a lost button release
@@ -61,22 +56,22 @@ pub struct Queue {
     pub full: bool = false
 }
 
-pub fn Queue.new() -> Queue { Queue { items: Vec.filled(QUEUE, Event {}) } }
+pub fn Queue.new() -> Queue { Queue { items: Vec.filled(QUEUE, Option<Event>.None) } }
 
 pub fn Queue.push(mut q: Queue, ev: Event, now_us: u64) {
     if q.tail - q.head == QUEUE {
         q.full = true
         return
     }
-    q.items[q.tail % QUEUE] = Event { recv_us: now_us, ..ev }
+    q.items[q.tail % QUEUE] = .Some(Event { recv_us: now_us, ..ev })
     q.tail += 1
 }
 
-pub fn Queue.pop(mut q: Queue, mut out: Event) -> bool {
-    if q.head == q.tail { return false }
-    out = q.items[q.head % QUEUE]
+pub fn Queue.pop(mut q: Queue) -> Option<Event> {
+    if q.head == q.tail { return .None }
+    let ev = q.items[q.head % QUEUE]
     q.head += 1
-    true
+    ev
 }
 
 pub fn Queue.is_empty(q: Queue) -> bool { q.head == q.tail }
@@ -154,10 +149,10 @@ priv const DATA: u64 = 4096
 priv const PAGE_LEN: u64 = DATA + RX_READ
 
 /// An edge we capture, and its barrier once the pointer device has told us the monitors. The
-/// barrier's id is the edge's code plus 1, so `activated` says which edge was crossed.
+/// barrier's id is `barrier_id`, so `activated` says which edge was crossed.
 @derive(Copy)
 priv struct Served {
-    edge: u32
+    edge: hyprvein.Edge
     barrier: Option<Barrier> = .None
     armed: bool = false
 }
@@ -215,9 +210,8 @@ pub fn Udp.none() -> Udp { Udp {} }
 /// with code `e`.
 pub fn Session.new(edges: u32) -> Session {
     let served: Vec<Served> = []
-    for e in 0..4 {
-        let edge = e.to_u32()
-        if edges >> edge & 1 != 0 { served.push(Served { edge }) }
+    for edge in [hyprvein.Edge.Left, hyprvein.Edge.Right, hyprvein.Edge.Top, hyprvein.Edge.Bottom] {
+        if edges & edge.bit() != 0 { served.push(Served { edge }) }
     }
     Session { served }
 }
@@ -440,13 +434,13 @@ priv fn Session.wl_event(mut s: Session, at: u64, h: hyprvein.wayland.Header, no
         },
         .Activated { id, barrier, x, y } => {
             if s.serves(barrier) is .Some(edge) {
-                s.q.push(Event { kind: ORIGIN, code: id, x: x.to_f64(), y: y.to_f64(), edge }, now)
+                s.q.push(Event { what: .Origin { edge, id, x: x.to_f64(), y: y.to_f64() } }, now)
             } else {
                 // Not one of ours, so nobody above will release it, and the mouse would stay held.
                 s.release(id, x.to_f64(), y.to_f64())
             }
         },
-        .Deactivated { id } => s.q.push(Event { kind: LEAVE, code: id }, now),
+        .Deactivated { id } => s.q.push(Event { what: .Leave { id } }, now),
         .Bad => { s.dead = true },
         _ => (),
     }
@@ -703,12 +697,12 @@ pub struct Barrier {
 
 /// The barrier along `edge` of the monitors in `regions`: on the leftmost one for the left edge,
 /// and so on. Of monitors equally far out, the first wins.
-pub fn barrier(edge: u32, regions: [hyprvein.ei.Region]) -> Option<Barrier> {
+pub fn barrier(edge: hyprvein.Edge, regions: [hyprvein.ei.Region]) -> Option<Barrier> {
     let found = false
     let (x, y, w, h): (i64, i64, i64, i64) = (0, 0, 0, 0)
     for r in regions {
         let (rx, ry, rw, rh) = (r.x.to_i32().to_i64(), r.y.to_i32().to_i64(), r.w.to_i32().to_i64(), r.h.to_i32().to_i64())
-        let better = !found || (edge == 0 && rx < x) || (edge == 1 && rx + rw > x + w) || (edge == 2 && ry < y) || (edge == 3 && ry + rh > y + h)
+        let better = !found || (edge == .Left && rx < x) || (edge == .Right && rx + rw > x + w) || (edge == .Top && ry < y) || (edge == .Bottom && ry + rh > y + h)
         if better {
             x = rx
             y = ry
@@ -719,23 +713,25 @@ pub fn barrier(edge: u32, regions: [hyprvein.ei.Region]) -> Option<Barrier> {
     }
     if !found { return .None }
     let (x1, y1, x2, y2) = (x, y, x + w - 1, y + h - 1)
-    if edge == 0 { x2 = x1 }
-    if edge == 1 {
+    if edge == .Left { x2 = x1 }
+    if edge == .Right {
         x1 = x + w
         x2 = x + w
     }
-    if edge == 2 { y2 = y1 }
-    if edge == 3 {
+    if edge == .Top { y2 = y1 }
+    if edge == .Bottom {
         y1 = y + h
         y2 = y + h
     }
-    .Some(Barrier { x1: x1.to_i32(), y1: y1.to_i32(), x2: x2.to_i32(), y2: y2.to_i32(), len: (if edge < 2 { h } else { w }).to_u32() })
+    .Some(Barrier { x1: x1.to_i32(), y1: y1.to_i32(), x2: x2.to_i32(), y2: y2.to_i32(), len: (if edge.vertical() { h } else { w }).to_u32() })
 }
 
-priv fn Session.serves(s: Session, id: u32) -> Option<u32> {
-    if id == 0 { return .None }
+/// What Hyprland calls the barrier on `edge`, and gives back in `activated`.
+priv fn barrier_id(edge: hyprvein.Edge) -> u32 { edge.code() + 1 }
+
+priv fn Session.serves(s: Session, id: u32) -> Option<hyprvein.Edge> {
     for e in s.served {
-        if e.edge == id - 1 { return .Some(e.edge) }
+        if barrier_id(e.edge) == id { return .Some(e.edge) }
     }
     .None
 }
@@ -753,7 +749,7 @@ priv fn Session.set_barriers(mut s: Session) needs { Os } {
     s.req(s.capture, hyprvein.wayland.CAPTURE_CLEAR_BARRIERS, [])
     for i in 0..s.served.len() {
         if s.served[i].armed && s.served[i].barrier is .Some(b) {
-            s.req(s.capture, hyprvein.wayland.CAPTURE_ADD_BARRIER, [0, s.served[i].edge + 1, b.x1.to_u32(), b.y1.to_u32(), b.x2.to_u32(), b.y2.to_u32()])
+            s.req(s.capture, hyprvein.wayland.CAPTURE_ADD_BARRIER, [0, barrier_id(s.served[i].edge), b.x1.to_u32(), b.y1.to_u32(), b.x2.to_u32(), b.y2.to_u32()])
         }
     }
 }
@@ -774,7 +770,7 @@ priv fn Session.place_barrier(mut s: Session, d: u64, now: u64) needs { Os, std.
     // Ready means Hyprland has the barriers.
     if !s.roundtrip() { s.dead = true }
     for e in s.served {
-        if e.barrier is .Some(b) { s.q.push(Event { kind: READY, code: b.len, x: b.x1.to_f64(), y: b.y1.to_f64(), edge: e.edge }, now) }
+        if e.barrier is .Some(b) { s.q.push(Event { what: .Ready { edge: e.edge, x: b.x1.to_f64(), y: b.y1.to_f64(), len: b.len } }, now) }
     }
 }
 
@@ -977,7 +973,7 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> i32 needs { 
     -1
 }
 
-pub fn Session.next(mut s: Session, mut out: Event) -> bool { s.q.pop(mut out) }
+pub fn Session.next(mut s: Session) -> Option<Event> { s.q.pop() }
 
 /// Choose which edges capture when crossed: bit `e` of `edges` is the edge with code `e`. Calling it
 /// with the edges already armed sends nothing. Not for use during a capture.
@@ -990,7 +986,7 @@ pub fn Session.arm(mut s: Session, edges: u32) needs { Os } {
     let was = s.any_armed()
     let changed = false
     for i in 0..s.served.len() {
-        let want = edges >> s.served[i].edge & 1 != 0
+        let want = edges & s.served[i].edge.bit() != 0
         if want != s.served[i].armed {
             s.served[i].armed = want
             changed = true
@@ -1009,7 +1005,7 @@ pub fn Session.arm(mut s: Session, edges: u32) needs { Os } {
 pub fn Session.armed(s: Session) -> u32 {
     let edges: u32 = 0
     for e in s.served {
-        if e.armed { edges |= 1 << e.edge }
+        if e.armed { edges |= e.edge.bit() }
     }
     edges
 }

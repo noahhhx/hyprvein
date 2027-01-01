@@ -23,10 +23,25 @@ pub const RETURN: u8 = 4
 /// The sender ended the crossing itself: it came home, or Hyprland took the mouse back.
 pub const BYE: u8 = 5
 
+/// The kinds of `Input`. An older hyprvein must keep reading a newer one, so these numbers never change.
+/// `a`, `b`: the delta, in 1/256 px.
+pub const MOTION: u32 = 5
+/// `code`: evdev button; `a`: 1 pressed, 0 released.
+pub const BUTTON: u32 = 6
+/// `a`, `b`: the delta, in 1/256 px; `code`: 1 for a wheel.
+pub const SCROLL: u32 = 7
+/// `a`, `b`: 1 for each axis that stopped.
+pub const SCROLL_STOP: u32 = 8
+/// `code`: evdev key; `a`: 1 pressed, 0 released.
+pub const KEY: u32 = 9
+/// `a`: bit 0 for Caps Lock and bit 1 for Num Lock.
+pub const LOCKS: u32 = 10
+
 /// Flag: answer this with an `ACK`.
 pub const WANT_ACK: u8 = 1
 
-/// Something that must arrive exactly once and in order. Kinds are `native`'s.
+/// Something that must arrive exactly once and in order. A peer may send a kind we don't know,
+/// which is ignored.
 @derive(Copy, Eq)
 pub struct Input {
     pub kind: u32
