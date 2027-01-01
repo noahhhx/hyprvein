@@ -91,9 +91,12 @@ cross() { # peer, sign (1 right, -1 left): cross, place the peer's cursor mid-sc
   shots "crossed-$peer"
   follows "$peer" 200 50
 }
-back() { # peer, sign: push through the peer's far edge; a is home and the peer no longer follows
-  local peer=$1 sign=$2 n
-  lab move a $((-sign * 3000)) 0; sleep 0.3
+back() { # peer, sign: push back through the edge; a is home and the peer no longer follows
+  local peer=$1 sign=$2 n x y
+  # 300 px past the edge: much more would cross all of a and leave by its other edge.
+  read -r x y <<< "$(at "$peer")"
+  if ((sign > 0)); then lab move a $((-x - 300)) 0; else lab move a $((1579 - x)) 0; fi
+  sleep 0.3
   snap; for n in a b c; do WAS[$n]=${SNAP[$n]}; done
   lab move a 0 -50; sleep 0.3; snap
   [[ ${SNAP[a]} != "${WAS[a]}" ]] && pass "a: has its cursor back" || fail "a: cursor is still held"
@@ -171,7 +174,7 @@ expect "a: stopped at its right edge" "${SNAP[a]%% *}" 1279
 expect "b: did not move" "${SNAP[b]}" "${WAS[b]}"
 expect "c: did not move" "${SNAP[c]}" "${WAS[c]}"
 shots right-edge
-lab move c -10000 0 --step 100; sleep 0.5
+lab move c -1600 0; sleep 0.5
 snap; WAS[a]=${SNAP[a]}; WAS[c]=${SNAP[c]}
 lab move c 0 -50; sleep 0.3; snap
 [[ ${SNAP[c]} != "${WAS[c]}" ]] && pass "c: has its cursor back" || fail "c: cursor is still held"

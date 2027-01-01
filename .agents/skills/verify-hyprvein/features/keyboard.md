@@ -25,7 +25,7 @@ Preconditions: start `wev` with `vm/lab start b wev stdbuf -oL wev`. Cross to `b
 - **Shift and numpad.** `vm/lab key a shift+b` logs `sym: B`. `vm/lab key a kp_1` logs `KP_1`, not `KP_End`, because `vm/guest.nix` turns Num Lock on.
 - **Shortcut.** `vm/lab key a meta_l+t`. `vm/lab ssh b cat /tmp/bind` has one line and `vm/lab ssh a cat /tmp/bind` has none. Delete both files first with `rm -f`.
 - **Held key.** `vm/lab keydown a d`, wait a second or two, then `vm/lab keyup a d`. The log has one press and one release. Do the same with `meta_l+t`: `b` still has one line.
-- **Hotkey.** `vm/lab key a ctrl+meta_l+esc`, or `ctrl_r+meta_r+esc`. `vm/lab logs a hv` says `came home`, `vm/lab cursor` shows `b` unmoved and no `Escape` is in the `wev` log. `b` logs `the other computer ended the crossing`, and `wev` shows Control and Super released.
+- **Hotkey.** `vm/lab key a ctrl+meta_l+esc`, or `ctrl_r+meta_r+esc`. `vm/lab logs a hv` says `came home`, `vm/lab cursor` shows `b` unmoved and no `Escape` is in the `wev` log. `b` logs `IP ended the crossing`, and `wev` shows Control and Super released.
 - **Quit.** Hold `vm/lab keydown a shift` after crossing, then `vm/lab stop a hv`. `wev` shows Shift released.
 - **Held before crossing.** `vm/lab keydown a shift`, cross, `vm/lab keyup a shift`, then the hotkey. A `wev` on `a` shows Shift released after coming home.
 

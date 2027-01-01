@@ -39,4 +39,4 @@ Each file has an H1, one paragraph, a status line, then `Sub-features`,
 | [Choose the edge](./choose-edge.md) | left and right verified | right edge only |
 | [Keyboard](./keyboard.md) | verified | no |
 | [Config file](./config-file.md) | verified, except some timeouts | no |
-| [Several computers](./several-computers.md) | not yet verified | no |
+| [Several computers](./several-computers.md) | verified, left and right only | no |
