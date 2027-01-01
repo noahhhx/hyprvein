@@ -41,8 +41,8 @@ Each connection has its own UDP socket on the shared port, connected to that com
 There is one mouse, so at most one crossing is on at a time. Either our mouse is on one computer, or one computer's mouse is here.
 
 - Acknowledgements, returns and silence count only on the computer the crossing is on. A stray packet from another computer is ignored.
-- A crossing in from one computer while another computer's mouse is here, or ours is away, goes to the newer crossing. The older computer is told to give the mouse back, or hears that we are done.
-- While a computer's mouse is here, only its edge captures. Pushing through any other edge just lands the cursor back inside it, and the crossing goes on.
+- A crossing in from one computer while another computer's mouse is here, or ours is away, takes over. The other computer is told that its mouse is back, or that we are done. The last to arrive wins, because the computers' clocks may differ. Only when two computers cross the same edge at once do they compare times, and the newer crossing wins.
+- While a computer's mouse is here, only its edge captures. The cursor stops at the others.
 - The cursor goes only to a direct neighbour. Nothing a computer sends is passed to a third one. A mouse that has crossed in can't carry on through another edge.
 - Hyprland captures every armed edge through one session. Each edge has its own barrier, so the activation says which edge was crossed.
 - Quitting ends whichever crossing is on, and tells that computer.

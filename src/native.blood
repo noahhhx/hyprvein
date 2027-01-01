@@ -790,22 +790,29 @@ priv fn Session.place_barrier(mut s: Session, d: u64, now: u64) needs { Os, std.
 /// The IP TOS byte for a DSCP value: the six bits of DSCP above two bits of ECN, which we leave 0.
 priv fn tos(dscp: u8) -> i32 { dscp.to_i32() << 2 }
 
+priv fn share_port(fds: [i32], on: bool) needs { Os } {
+    for fd in fds { let _ = std.os.Libc.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, std.os.SockOpt { value: if on { 1 } else { 0 } }, 4) ?? 0 }
+}
+
 /// Talk to one more peer on `port`, marking each packet with `dscp`, 0 to 63 (46 is Expedited
 /// Forwarding, which Wi-Fi sends from a high-priority queue). Each peer has its own socket, and
 /// connecting it makes the kernel drop packets from anyone else, and keeps a peer that is gone from
 /// filling the send buffer of another.
 ///
-/// All the sockets share the port. The first one is bound without `SO_REUSEADDR` and gets it
-/// afterwards, so a second hyprvein, or `hyprvein pair`, still finds the port taken.
+/// The sockets share the port, which takes `SO_REUSEADDR` on all of them, but only while one is
+/// being bound. The rest of the time nobody else can take the port, so a second hyprvein, or
+/// `hyprvein pair`, finds it in use.
 pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> Option<Udp> needs { Os } {
-    let first = s.udps.is_empty()
     let fd = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return .None }
     let _ = std.os.Libc.setsockopt(fd, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: tos(dscp) }, 4) ?? 0
-    let reuse = std.os.SockOpt { value: 1 }
-    if !first { let _ = std.os.Libc.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reuse, 4) ?? 0 }
     let port_be = std.os.htons(port)
+    if !s.udps.is_empty() {
+        share_port(s.udps, true)
+        share_port([fd], true)
+    }
     let bound = (try std.os.Libc.bind(fd, std.os.sockaddr_in(port_be, 0), 16)).is_ok()
-    if bound && first { let _ = std.os.Libc.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reuse, 4) ?? 0 }
+    share_port(s.udps, false)
+    share_port([fd], false)
     if !bound || (try std.os.Libc.connect(fd, std.os.sockaddr_in(port_be, std.os.htonl(ip.bits())), 16)).is_err() {
         close_fd(fd)
         return .None

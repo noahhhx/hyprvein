@@ -398,39 +398,65 @@ test "a goodbye ends the crossing from that computer and no other" {
     }
 }
 
-test "a crossing in from one computer takes the mouse from another, when it is the newer" {
-    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+/// Give link `i` a session and a socket whose other end is returned, so a test hears what it is sent.
+priv fn wire_up(mut n: Node, i: u64) -> native.Udp needs { native.Wire } {
+    let (ours, theirs) = native.udp_pair()
+    n.links[i].udp = ours
+    n.links[i].chan.current = .Some(Session { send: [5; 32], recv: [6; 32] })
+    theirs
+}
+
+/// The next packet the computer at this end was sent, if there is one.
+priv fn told(end: native.Udp) -> Option<wire.Head> needs { native.Os } {
+    let buf = [0u8; 1097]
+    let len = end.recv(mut buf).to_u64()
+    if len < OVERHEAD { return .None }
+    let plain = std.bytes.Bytes.new()
+    if (try noise.open([5; 32], std.bytes.load_u64_le(buf, 1), [], buf[9..len], mut plain)).is_err() { return .None }
+    wire.decode(plain)
+}
+
+test "a crossing in from one computer takes the mouse from another, which is told, whatever their clocks say" {
+    provide { native.Os, native.Wire, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
         advance_us(10_000_000)
         let n = live(config.Settings {})
         n.links[0].rx.start(5)
         n.links[0].returned = 100
         n.links[0].fed = native.now_us()
-        let older = wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }
-        on_input(mut n, 1, older, [], native.now_us())?
-        assert n.links[0].rx.active && !n.links[1].rx.active
-        let newer = wire.Head { kind: wire.INPUT, epoch: 7, along: 300 }
-        on_input(mut n, 1, newer, [], native.now_us())?
-        assert !n.links[0].rx.active && n.links[1].rx.active && n.links[1].rx.epoch == 7 && n.links[1].returned == 300
+        let (first, second) = (wire_up(mut n, 0), wire_up(mut n, 1))
+        // Its clock is behind the first one's.
+        on_input(mut n, 1, wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }, [], native.now_us())?
+        assert !n.links[0].rx.active && n.links[1].rx.active && n.links[1].rx.epoch == 3 && n.links[1].returned == 300
         assert said() == "crossed in from 10.0.0.3\n"
+        assert told(first) is .Some(h) && h.kind == wire.RETURN && h.epoch == 5 && h.along == 100
+        assert told(first).is_none() && told(second).is_none()
+        // The first one missed that and is still sending: it is told again, and takes nothing back.
+        on_input(mut n, 0, wire.Head { kind: wire.INPUT, epoch: 5 }, [], native.now_us())?
+        assert n.links[1].rx.active && !n.links[0].rx.active
+        assert told(first) is .Some(again) && again.kind == wire.RETURN && again.epoch == 5
     }
 }
 
-test "a crossing in takes the mouse back from the computer it was away on, when it is the newer" {
-    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+test "a crossing in takes the mouse back from the computer it was away on, which is told" {
+    provide { native.Os, native.Wire, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
         advance_us(10_000_000)
         let n = live(config.Settings {})
         n.captured = true
         n.tx.start(5, 0)
         n.to = 0
+        let (first, second) = (wire_up(mut n, 0), wire_up(mut n, 1))
+        // Its clock is behind ours.
         on_input(mut n, 1, wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }, [], native.now_us())?
-        assert n.tx.active && !n.links[1].rx.active
-        on_input(mut n, 1, wire.Head { kind: wire.INPUT, epoch: 7, along: 300 }, [], native.now_us())?
         assert !n.tx.active && !n.captured && n.links[1].rx.active
-        // Crossing in from the computer it was away on is the same.
+        assert told(first) is .Some(h) && h.kind == wire.BYE && h.epoch == 5
+        assert told(first).is_none() && told(second).is_none()
+        // When both cross the same edge at once, the newer crossing wins.
         let m = live(config.Settings {})
         m.captured = true
         m.tx.start(5, 0)
         m.to = 0
+        on_input(mut m, 0, wire.Head { kind: wire.INPUT, epoch: 3, along: 300 }, [], native.now_us())?
+        assert m.tx.active && !m.links[0].rx.active
         on_input(mut m, 0, wire.Head { kind: wire.INPUT, epoch: 7, along: 300 }, [], native.now_us())?
         assert !m.tx.active && m.links[0].rx.active
     }
@@ -456,18 +482,25 @@ test "silence is measured on the computer the crossing is on" {
     }
 }
 
-test "quitting ends whichever crossing is on" {
-    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+test "quitting ends whichever crossing is on, and tells that computer" {
+    provide { native.Os, native.Wire, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
         advance_us(10_000_000)
         let away = live(config.Settings {})
         away.captured = true
         away.tx.start(5, 0)
         away.to = 1
+        let (other, on) = (wire_up(mut away, 0), wire_up(mut away, 1))
         quit(mut away)?
         assert !away.tx.active && !away.captured
+        assert told(on) is .Some(h) && h.kind == wire.BYE && h.epoch == 5
+        assert told(other).is_none()
         let here = live(config.Settings {})
         here.links[0].rx.start(5)
+        here.links[0].returned = 100
+        let (driver, idle) = (wire_up(mut here, 0), wire_up(mut here, 1))
         quit(mut here)?
         assert !here.links[0].rx.active
+        assert told(driver) is .Some(h) && h.kind == wire.RETURN && h.epoch == 5 && h.along == 100
+        assert told(idle).is_none()
     }
 }
