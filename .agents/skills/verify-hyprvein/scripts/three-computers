@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Prove hyprvein sharing one computer with two others: c (left), a, b (right).
+# Needs `vm/lab up --three`, bin/hyprvein on all three and scripts/pair-vms run.
+# Usage: three-computers [EVIDENCE_DIR]
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
+out=${1:-$root/artifacts/verify/three-computers-$(date +%Y%m%d-%H%M%S)}
+mkdir -p "$out"
+exec > >(tee "$out/transcript.txt") 2>&1
+
+lab() { "$root/vm/lab" "$@"; }
+at() { lab cursor "$1" | cut -d' ' -f2-; }
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; exit 1; }
+expect() { [[ $2 == "$3" ]] && pass "$1: $2" || fail "$1: got '$2', want '$3'"; }
+eventually() { # description, then a command to retry for up to 10 s
+  local what=$1 deadline=$((SECONDS + 10)); shift
+  until "$@"; do ((SECONDS < deadline)) || fail "$what"; sleep 0.2; done
+  pass "$what"
+}
+logged() { lab logs "$1" hv | grep -E "$2" >/dev/null; }
+count() { lab logs "$1" hv | grep -cE "$2" || true; }
+shots() { for n in a b c; do lab shot $n "$out/$1-$n.png" >/dev/null; done; }
+
+A=192.168.77.1 B=192.168.77.2 C=192.168.77.3
+
+finish() {
+  for node in a b c; do
+    lab logs $node hv > "$out/$node-hyprvein.log" || true
+    lab stop $node hv || true
+    lab shot $node "$out/final-$node.png" >/dev/null || true
+  done
+  echo "evidence: $out"
+}
+
+lab doctor
+for node in a b c; do
+  lab ssh $node test -x bin/hyprvein || fail "$node: no bin/hyprvein; copy it and run pair-vms"
+done
+trap finish EXIT
+
+config() { # node, then address and edge pairs
+  local node=$1; shift
+  : > "$out/$node-config.toml"
+  while (($#)); do
+    printf '[[peers]]\naddress = "%s"\nedge = "%s"\n' "$1" "$2" >> "$out/$node-config.toml"
+    shift 2
+  done
+  lab copy $node "$out/$node-config.toml" .config/hyprvein/config.toml
+}
+config a $B right $C left
+config b $A left
+config c $A right
+
+echo "--- share: three computers"
+for node in a b c; do lab start $node hv stdbuf -oL bin/hyprvein share; done
+up() { logged "$1" "connected to $2"; }
+eventually "a: connected to b" up a $B
+eventually "a: connected to c" up a $C
+eventually "b: connected to a" up b $A
+eventually "c: connected to a" up c $A
+
+# Cursor snapshots: SNAP[node]="x y".
+declare -A SNAP WAS
+snap() { local n x y; SNAP=(); while read -r n x y; do SNAP[$n]="$x $y"; done < <(lab cursor); }
+center_a() { local x y; read -r x y <<< "$(at a)"; lab move a $((640 - x)) $((400 - y)); sleep 0.3; }
+
+push() { # peer, sign, cursor before: one push at a's edge; true once the peer moved
+  lab move a $((-$2 * 100)) 0; lab move a $(($2 * 200)) 0; sleep 0.3
+  [[ $(at "$1") != "$3" ]]
+}
+follows() { # who, dx, dy: a's mouse moves `who` by exactly that; the others stay still
+  local dx=$2 dy=$3 n x y
+  snap; for n in a b c; do WAS[$n]=${SNAP[$n]}; done
+  lab move a "$dx" "$dy"; sleep 0.3; snap
+  read -r x y <<< "${WAS[$1]}"
+  for n in a b c; do
+    if [[ $n == "$1" ]]; then expect "$n: follows a's mouse" "${SNAP[$n]}" "$((x + dx)) $((y + dy))"
+    else expect "$n: stays still" "${SNAP[$n]}" "${WAS[$n]}"; fi
+  done
+}
+cross() { # peer, sign (1 right, -1 left): cross, place the peer's cursor mid-screen, prove it follows
+  local peer=$1 sign=$2 before
+  before=$(at "$peer")
+  eventually "a -> $peer: crossed" push "$peer" "$sign" "$before"
+  lab move a $((sign * 10000)) 10000 --step 100
+  sleep 0.3
+  lab move a $((-sign * 600)) -400
+  sleep 0.3
+  shots "crossed-$peer"
+  follows "$peer" 200 50
+}
+back() { # peer, sign: push through the peer's far edge; a is home and the peer no longer follows
+  local peer=$1 sign=$2 n
+  lab move a $((-sign * 3000)) 0; sleep 0.3
+  snap; for n in a b c; do WAS[$n]=${SNAP[$n]}; done
+  lab move a 0 -50; sleep 0.3; snap
+  [[ ${SNAP[a]} != "${WAS[a]}" ]] && pass "a: has its cursor back" || fail "a: cursor is still held"
+  for n in b c; do expect "$n: no longer follows" "${SNAP[$n]}" "${WAS[$n]}"; done
+  center_a
+}
+round_trip() { cross "$1" "$2"; back "$1" "$2"; }
+
+echo "--- 1. a <-> b, on the right"
+center_a
+round_trip b 1
+eventually "a logged crossed out to b" logged a "crossed out to $B"
+eventually "b logged crossed in from a" logged b "crossed in from $A"
+eventually "b logged handed back to a" logged b "handed back to $A"
+eventually "a logged came back from b" logged a "came back from $B"
+
+echo "--- 2. a <-> c, on the left"
+round_trip c -1
+eventually "a logged crossed out to c" logged a "crossed out to $C"
+eventually "c logged crossed in from a" logged c "crossed in from $A"
+eventually "c logged handed back to a" logged c "handed back to $A"
+eventually "a logged came back from c" logged a "came back from $C"
+
+echo "--- 3. c offline for over 4 s: b still works, a's left edge does not cross"
+lab ssh c sudo ip link set eth1 down
+sleep 5
+round_trip b 1
+snap; WAS[c]=${SNAP[c]}
+lab move a -800 0; sleep 0.5
+snap; x=${SNAP[a]}
+read -r ax ay <<< "$x"
+lab move a 100 -50; sleep 0.3
+expect "a: cursor still moves freely" "$(at a)" "$((ax + 100)) $((ay - 50))"
+expect "c: did not move" "$(at c)" "${WAS[c]}"
+shots offline-c
+center_a
+
+echo "--- 4. c comes back while a's cursor is on b"
+connects=$(count a "connected to $C")
+cross b 1
+lab ssh c sudo ip link set eth1 up
+reconnected() { (($(count a "connected to $C") > connects)); }
+eventually "a: connected to c again" reconnected
+follows b 100 30
+back b 1
+round_trip b 1
+round_trip c -1
+
+echo "--- 5. c goes down while a's cursor is on c"
+cross c -1
+lab ssh c sudo ip link set eth1 down
+home() { local before; before=$(at a); lab move a 0 -5; sleep 0.3; [[ $(at a) != "$before" ]]; }
+eventually "a: mouse is home" home
+eventually "a logged lost c" logged a "lost $C"
+shots home
+center_a
+round_trip b 1
+connects=$(count a "connected to $C")
+lab ssh c sudo ip link set eth1 up
+eventually "a: connected to c again" reconnected
+
+echo "--- 6. c's mouse crosses into a, stops at a's right edge, and comes back"
+center_a
+read -r cx cy <<< "$(at c)"
+lab move c $((1200 - cx)) $((400 - cy)); sleep 0.3
+snap; for n in a b c; do WAS[$n]=${SNAP[$n]}; done
+cpush() { lab move c -100 0; lab move c 200 0; sleep 0.3; [[ $(at a) != "${WAS[a]}" ]]; }
+eventually "c -> a: crossed" cpush
+eventually "c logged crossed out to a" logged c "crossed out to $A"
+eventually "a logged crossed in from c" logged a "crossed in from $C"
+snap; WAS[b]=${SNAP[b]} WAS[c]=${SNAP[c]}
+lab move c 10000 0 --step 100; sleep 0.5
+snap
+expect "a: stopped at its right edge" "${SNAP[a]%% *}" 1279
+expect "b: did not move" "${SNAP[b]}" "${WAS[b]}"
+expect "c: did not move" "${SNAP[c]}" "${WAS[c]}"
+shots right-edge
+lab move c -10000 0 --step 100; sleep 0.5
+snap; WAS[a]=${SNAP[a]}; WAS[c]=${SNAP[c]}
+lab move c 0 -50; sleep 0.3; snap
+[[ ${SNAP[c]} != "${WAS[c]}" ]] && pass "c: has its cursor back" || fail "c: cursor is still held"
+expect "a: no longer follows" "${SNAP[a]}" "${WAS[a]}"
+expect "b: did not move" "${SNAP[b]}" "${WAS[b]}"
+
+echo "--- 7. two peers with one address"
+lab stop a hv; lab stop b hv; lab stop c hv
+config a $B right $B left
+set +e
+lab ssh a bin/hyprvein config > "$out/a-config-check.txt" 2>&1
+status=$?
+set -e
+expect "hyprvein config exits" "$status" 1
+grep -q "${B//./\\.}" "$out/a-config-check.txt" && pass "it names the address: $(head -1 "$out/a-config-check.txt")" \
+  || fail "it does not name the address: $(cat "$out/a-config-check.txt")"
+echo "ALL PASS"
