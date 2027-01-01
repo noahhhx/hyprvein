@@ -19,6 +19,13 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
 
     On NixOS, use the flake instead.
 
+    To [start at login](usage.md#start-at-login), install the unit for your user and enable it:
+
+    ```sh
+    sudo curl -fL -o /etc/systemd/user/hyprvein.service https://github.com/noahhhx/hyprvein/releases/latest/download/hyprvein.service
+    systemctl --user enable hyprvein
+    ```
+
 === "Debian and Ubuntu"
 
     ```sh
@@ -27,6 +34,8 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
     ```
 
     Run the same commands again to update.
+
+    The package starts hyprvein at login. There is nothing more to do.
 
 === "Nix"
 
@@ -39,7 +48,7 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
     };
     ```
 
-    Then add `inputs.hyprvein.packages.x86_64-linux.default` to `environment.systemPackages`.
+    Then add `inputs.hyprvein.packages.x86_64-linux.default` to `environment.systemPackages`. NixOS then starts hyprvein at login. There is nothing more to do.
 
     Elsewhere, with flakes enabled:
 
@@ -51,4 +60,4 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
 
 Run `hyprvein` with no arguments. It prints its usage.
 
-Next, [pair your computers](usage.md).
+Installing doesn't share anything yet. The service is off until you [turn it on in the config file](usage.md#start-at-login). Next, [pair your computers](usage.md).

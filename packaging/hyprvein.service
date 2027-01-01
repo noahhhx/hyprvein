@@ -1,0 +1,16 @@
+[Unit]
+Description=Share one mouse and keyboard between Hyprland computers
+Documentation=https://noahhhx.github.io/hyprvein/latest/usage/#start-at-login
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=hyprvein service
+Restart=on-failure
+RestartSec=2
+RestartSteps=4
+RestartMaxDelaySec=30
+
+[Install]
+WantedBy=graphical-session.target

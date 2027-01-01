@@ -55,6 +55,10 @@ edge = "right"
 To share with more computers, add a `[[peers]]` for each, with its own edge. Up to four fit, and one going
 offline doesn't affect the others.
 
+**Start at login.** The Debian and Nix packages start hyprvein when you log in. It stays off until you add
+`[service] enabled = true` to the config file. If the other computer isn't there yet, it waits and connects
+when it appears. See [Start at login](https://noahhhx.github.io/hyprvein/latest/usage/#start-at-login).
+
 The [usage guide](https://noahhhx.github.io/hyprvein/latest/usage/) covers the options and what to do
 when something goes wrong.
 

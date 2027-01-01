@@ -9,6 +9,7 @@
 - Changes to the config file apply when you save it, without a restart. If a crossing is on, they wait for its end. If the file has a mistake, hyprvein prints the error and keeps the old settings.
 - `hyprvein share` starts without a network. With no route to another computer it waits, and connects when a route appears, even on another network.
 - `hyprvein service` shares like `hyprvein share`, but only if the config file says `[service] enabled = true`. Otherwise it says so and exits. Turning the setting off while it runs stops it.
+- A systemd user unit starts `hyprvein service` at login. The .deb and Nix packages install it enabled. With the plain binary, use the `hyprvein.service` release file.
 
 ### Changed
 

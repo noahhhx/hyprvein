@@ -25,6 +25,7 @@ jobs:
       - run: nix flake check -L
       - run: nix build -L
       - run: packaging/smoke-test result/bin/hyprvein
+      - run: test "$(readlink -e result/share/systemd/user/graphical-session.target.wants/hyprvein.service)" = "$(readlink -e result/share/systemd/user/hyprvein.service)"
 
   dist:
     runs-on: ubuntu-latest
@@ -70,3 +71,6 @@ jobs:
           path: dist
       - run: ${{ matrix.setup }}
       - run: packaging/smoke-test ${{ matrix.binary }}
+      - name: check the unit
+        if: matrix.name == 'deb'
+        run: test "$(readlink -e /usr/lib/systemd/user/graphical-session.target.wants/hyprvein.service)" = /usr/lib/systemd/user/hyprvein.service
