@@ -1,0 +1,71 @@
+# Build the docs site. Publish it to the gh-pages branch with mike.
+# Pull requests only build. A push to main publishes `dev`. A version publishes that release
+# and makes it the default. release.yml calls it after a release exists.
+name: docs
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Publish the chosen ref as this release (for example 0.0.1) and make it the default docs
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - run: nix develop .#docs -c mkdocs build
+
+  deploy:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: docs-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Set the git user
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      - name: Publish
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          version="${VERSION#v}"
+          if [ -z "$version" ]; then
+            nix develop .#docs -c mike deploy --push dev
+          else
+            nix develop .#docs -c mike deploy --update-aliases "$version" latest
+            nix develop .#docs -c mike set-default latest
+            # One push for both commits. There is no local branch if neither command changed anything.
+            if git rev-parse --verify --quiet gh-pages > /dev/null; then
+              git push origin gh-pages
+            fi
+          fi

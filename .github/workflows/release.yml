@@ -49,3 +49,11 @@ jobs:
           sha256sum -- * > ../SHA256SUMS
           gh release create "$TAG" ./* ../SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --generate-notes
+
+  docs:
+    needs: publish
+    permissions:
+      contents: write
+    uses: ./.github/workflows/docs.yml
+    with:
+      version: ${{ github.ref_name }}
