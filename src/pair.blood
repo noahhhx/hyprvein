@@ -54,8 +54,8 @@ priv fn confirm(peer: str, code: u32) needs { std.sys.Stdio } fails { Failed } {
 }
 
 /// Pair with the computer at `peer`: run this on both, and type each the code the other shows.
-priv fn pair(peer: str, place: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failed } {
-    let ip = std.sys.Ipv4Addr.parse(peer) catch { _ => fail Failed { why: "bad address: $peer (use four numbers, like 192.168.1.20)" } }
+priv fn pair(ip: std.sys.Ipv4Addr, place: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let peer = ip.text()
     keys.ensure_dir(place) catch { keys.Problem { why } => fail Failed { why } }
     // The socket first: with the port taken, pairing leaves no key behind.
     let fd = std.sys.Net.socket(.V4, .Datagram) catch { e => fail net(e, "cannot open a socket") }
@@ -96,5 +96,4 @@ priv fn pair(peer: str, place: str, port: u16) needs { std.sys.Fs, std.sys.Net, 
     let .Some(theirs) = run.peer() else { fail Failed { why: "no key from the other computer" } }
     confirm(peer, code)?
     keys.save_peer(place, ip, theirs) catch { keys.Problem { why } => fail Failed { why } }
-    say("paired with ${ip.text()}: run \"hyprvein share EDGE ${ip.text()}\" on both computers")?
 }

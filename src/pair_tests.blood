@@ -11,7 +11,7 @@ test "pairing with the port taken says so and leaves no key behind" {
         let taken = std.sys.Net.socket(.V4, .Datagram)?
         defer std.sys.Net.close_quiet(move taken)
         std.sys.Net.bind(taken, .V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port: TEST_PORT })?
-        let r = try pair("127.0.0.1", d, TEST_PORT)
+        let r = try pair(std.sys.Ipv4Addr.LOCALHOST, d, TEST_PORT)
         assert r.is_err()
         let why = match r {
             .Err(f) => f.why.clone()

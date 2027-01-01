@@ -1,0 +1,55 @@
+namespace hyprvein
+
+priv fn words(w: [str]) -> Vec<str> { w.to_vec() }
+
+test "the usage begins as packaging expects and names every command and the default chord" {
+    assert USAGE.starts_with("usage: hyprvein pair [PEER_IP]\n")
+    for cmd in ["hyprvein share [EDGE PEER_IP] [spin] [stats]", "hyprvein config", "hyprvein bench N [spin]", "--config FILE", "Ctrl+Super+Escape"] {
+        assert USAGE.contains(cmd)
+    }
+}
+
+test "--config leads the command line and takes a file" {
+    let (file, rest) = split_config(words(["--config", "/x.toml", "share", "spin"]))?
+    assert file == Option.Some("/x.toml") && rest == ["share", "spin"]
+    let (none, all) = split_config(words(["share", "right", "1.2.3.4"]))?
+    assert none.is_none() && all == ["share", "right", "1.2.3.4"]
+    let (nothing, empty) = split_config(words([]))?
+    assert nothing.is_none() && empty.is_empty()
+    assert (try split_config(words(["--config"]))).is_err()
+    // Only at the front: anywhere else it is a word like any other.
+    let (late, kept) = split_config(words(["config", "--config", "x"]))?
+    assert late.is_none() && kept.len() == 3
+}
+
+test "with no peer in the config, share and pair say both ways to name one" {
+    let there = config.Loaded { path: .Some("/home/me/.config/hyprvein/config.toml"), wanted: "/home/me/.config/hyprvein/config.toml" }
+    let r = try configured(there, "share with", "share EDGE PEER_IP")
+    let why = match r {
+        .Err(f) => f.why.clone()
+        .Ok(_) => ""
+    }
+    assert why.contains("[[peers]]") && why.contains("/home/me/.config/hyprvein/config.toml")
+    assert why.contains("\"hyprvein share EDGE PEER_IP\"")
+    assert !why.contains("no such file")
+    let absent = config.Loaded { wanted: "/home/me/.config/hyprvein/config.toml" }
+    let r2 = try configured(absent, "pair with", "pair PEER_IP")
+    let why2 = match r2 {
+        .Err(f) => f.why.clone()
+        .Ok(_) => ""
+    }
+    assert why2.contains("no computer to pair with") && why2.contains("there is no such file yet") && why2.contains("\"hyprvein pair PEER_IP\"")
+}
+
+test "a configured peer is the one asked for, whatever else the file says" {
+    let peer = config.Peer { address: ip("10.0.0.2"), edge: .Left }
+    let l = config.Loaded { wanted: "/c.toml", settings: config.Settings { peers: [peer] } }
+    assert configured(l, "share with", "share EDGE PEER_IP")? == peer
+}
+
+test "after pairing, the advice fits how the computer was named" {
+    let peer = config.Peer { address: ip("10.0.0.2"), edge: .Left }
+    assert paired([peer], ip("10.0.0.2")) == "paired with 10.0.0.2: run \"hyprvein share\" on both computers"
+    assert paired([peer], ip("10.0.0.3")) == "paired with 10.0.0.3: run \"hyprvein share EDGE 10.0.0.3\" on both computers"
+    assert paired([], ip("10.0.0.3")).contains("hyprvein share EDGE 10.0.0.3")
+}

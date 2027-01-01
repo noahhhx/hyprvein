@@ -1,21 +1,19 @@
 /// The event loop: captured input out, the peer's input in.
 namespace hyprvein
 
-/// Resend after this long without an ack.
-priv const RESEND_US: u64 = 10_000
 /// While crossing, say something at least this often.
 priv const BEAT_US: u64 = 100_000
 /// While crossing, ask for an ack when the peer has been quiet this long.
 priv const QUIET_US: u64 = 50_000
-/// End the crossing when the peer has been silent this long.
-priv const LOST_US: u64 = 500_000
 priv const HELLO_US: u64 = 1_000_000
 /// Datagrams handled per wake, so a flood cannot starve local input and `tick`.
 priv const BURST: u64 = 64
-/// The edge does nothing until the peer is heard, and again once it's silent this long.
-priv const OFFLINE_US: u64 = 3_000_000
 
 pub struct Node {
+    /// The settings. Of its timings, `resend_us` is how long to wait for an ack before resending,
+    /// `return_us` how long the peer may be silent before a crossing ends, and `offline_us` how
+    /// long before the edge stops capturing.
+    cfg: config.Settings = config.Settings {}
     s: native.Session
     udp: native.Udp = native.Udp.none()
     edge: Edge
@@ -52,8 +50,6 @@ pub struct Node {
     /// What `out` becomes once sealed, and what goes on the wire.
     sealed: std.bytes.Bytes
     ops: Vec<wire.Input> = []
-    /// Ask for an ack on every packet and collect round trips.
-    stats: bool = false
     /// Our Caps Lock and Num Lock when the cursor left.
     locks: u32 = 0
     rtt: Vec<u64> = []
@@ -216,7 +212,7 @@ priv fn on_input(mut n: Node, head: wire.Head, data: [u8], now: u64) needs { nat
     }
     if head.epoch != n.rx.epoch {
         // Late packets of an older crossing, unless the peer's clock went back.
-        if head.epoch < n.rx.epoch && now - n.fed < OFFLINE_US { return }
+        if head.epoch < n.rx.epoch && now - n.fed < n.cfg.offline_us { return }
         // Both crossed at once: the newer one wins.
         if n.tx.active && n.tx.epoch > head.epoch { return }
         n.rx.stop(mut n.ops)
@@ -243,7 +239,7 @@ priv fn on_packet(mut n: Node, data: [u8]) needs { native.Os, std.sys.Clock, std
     if head.kind == wire.INPUT {
         on_input(mut n, head, data, now)?
     } else if head.kind == wire.ACK {
-        if n.stats && n.tx.active && head.epoch == n.tx.epoch && head.seq == n.tx.seq { n.rtt.push(now - n.sent) }
+        if n.cfg.stats && n.tx.active && head.epoch == n.tx.epoch && head.seq == n.tx.seq { n.rtt.push(now - n.sent) }
         n.tx.on_ack(head)
     } else if head.kind == wire.BYE {
         if n.rx.active && head.epoch == n.rx.epoch {
@@ -289,7 +285,7 @@ priv fn drain(mut n: Node, mut buf: [u8; 1097], mut plain: std.bytes.Bytes, mut 
     BURST
 }
 
-priv fn online(n: Node, now: u64) -> bool { n.heard > 0 && now - n.heard < OFFLINE_US }
+priv fn online(n: Node, now: u64) -> bool { n.heard > 0 && now - n.heard < n.cfg.offline_us }
 
 /// Send what is due and notice silence.
 priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
@@ -299,19 +295,19 @@ priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
     if n.tx.flush(now) { n.dirty = true }
     if n.tx.active {
         let last = if n.heard > n.since { n.heard } else { n.since }
-        if now - last > LOST_US {
+        if now - last > n.cfg.return_us {
             let along = n.tx.along
             come_home(mut n, along)?
             say("lost the other computer")?
-        } else if n.dirty || now - n.sent >= (if n.tx.pending() { RESEND_US } else { BEAT_US }) {
-            n.tx.packet(n.stats || !n.dirty || now - last > QUIET_US, mut n.out)
+        } else if n.dirty || now - n.sent >= (if n.tx.pending() { n.cfg.resend_us } else { BEAT_US }) {
+            n.tx.packet(n.cfg.stats || !n.dirty || now - last > QUIET_US, mut n.out)
             // Stamped first, so round trips include the send itself.
             n.sent = native.now_us()
             transmit(mut n)
         }
     }
     n.dirty = false
-    if n.rx.active && now - n.fed > LOST_US {
+    if n.rx.active && now - n.fed > n.cfg.return_us {
         n.rx.stop(mut n.ops)
         inject(mut n)?
         say("lost the other computer")?
@@ -333,9 +329,17 @@ priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
     }
 }
 
-/// Milliseconds until `tick` has something to do.
+/// Milliseconds until `tick` has something to do: the resend wait while something is unacked.
 priv fn patience(n: Node) -> i32 {
-    if n.tx.held.is_some() { 1 } else if n.tx.active && n.tx.pending() { 10 } else if n.tx.active || n.rx.active { 100 } else { 500 }
+    if n.tx.held.is_some() {
+        1
+    } else if n.tx.active && n.tx.pending() {
+        std.num.max((n.cfg.resend_us / 1000).to_i32(), 1)
+    } else if n.tx.active || n.rx.active {
+        (BEAT_US / 1000).to_i32()
+    } else {
+        500
+    }
 }
 
 /// Leave cleanly, so no key or button stays held on either computer.
@@ -365,21 +369,22 @@ priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.
     Channel.new(secret, key)
 }
 
-/// Share the mouse and keyboard with `peer` through `edge` until Hyprland goes away or we are told to stop.
-priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
-    let ip = std.sys.Ipv4Addr.parse(peer) catch { _ => fail Failed { why: "bad address: $peer (use four numbers, like 192.168.1.20)" } }
+/// Share the mouse and keyboard with `ip` through `edge` until Hyprland goes away or we are told to stop.
+priv fn share(cfg: config.Settings, edge: Edge, ip: std.sys.Ipv4Addr) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
+    let peer = ip.text()
     // Before Hyprland is touched: an unpaired computer fails here.
     let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
     let chan = open_channel(place, ip)?
     let s = open(edge)?
-    if s.connect(ip, PORT) < 0 {
-        fail Failed { why: "cannot use UDP port $PORT with $peer (is hyprvein already running?)" }
+    if s.connect(ip, cfg.port, cfg.dscp) < 0 {
+        fail Failed { why: "cannot use UDP port ${cfg.port} with $peer (is hyprvein already running?)" }
     }
     // Asked now only to turn on what key capture needs before the first crossing.
     let _ = s.locks()
     let udp = s.peer()
     let n = Node {
-        s, udp, edge, chan, stats, peer: ip.text()
+        cfg: cfg.clone(), s, udp, edge, chan, peer
+        tx: Sender { home: cfg.home }
         out: std.bytes.Bytes.with_capacity(wire.MAX_PACKET)
         sealed: std.bytes.Bytes.with_capacity(wire.MAX_PACKET + OVERHEAD)
     }
@@ -388,7 +393,7 @@ priv fn share(edge: Edge, peer: str, spin: bool, stats: bool) needs { native.Os,
     let buf: [u8; 1097] = [0; 1097]
     say("waiting for the other computer")?
     while true {
-        let got = n.s.wait(patience(n), spin)
+        let got = n.s.wait(patience(n), cfg.spin)
         check(got)?
         if got & native.QUIT != 0 {
             quit(mut n)?
