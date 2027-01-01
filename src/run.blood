@@ -452,15 +452,15 @@ priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.
     Channel.new(secret, key)
 }
 
-/// Share the mouse and keyboard with each of `peers` through its edge until Hyprland goes away or we are told to stop.
-priv fn share(cfg: config.Settings, peers: Vec<config.Peer>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
+/// Share the mouse and keyboard with each of `cfg.peers` through its edge until Hyprland goes away or we are told to stop.
+priv fn share(cfg: config.Settings) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
     // Before Hyprland is touched: an unpaired computer fails here.
     let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
     let links: Vec<Link> = []
-    for p in peers { links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(place, p.address)? }) }
+    for p in cfg.peers { links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(place, p.address)? }) }
     let s = open(native.EDGES)?
-    for i in 0..peers.len() {
-        let .Some(udp) = s.connect(peers[i].address, cfg.port, cfg.dscp) else {
+    for i in 0..cfg.peers.len() {
+        let .Some(udp) = s.connect(cfg.peers[i].address, cfg.port, cfg.dscp) else {
             fail Failed { why: "cannot use UDP port ${cfg.port} with ${links[i].peer} (is hyprvein already running?)" }
         }
         links[i].udp = udp
@@ -478,7 +478,7 @@ priv fn share(cfg: config.Settings, peers: Vec<config.Peer>) needs { native.Os, 
     let buf: [u8; 1097] = [0; 1097]
     for l in n.links { say("waiting for ${l.peer}")? }
     while true {
-        let got = n.s.wait(patience(n), cfg.spin)
+        let got = n.s.wait(patience(n), n.cfg.spin)
         check(got)?
         if got & native.QUIT != 0 {
             quit(mut n)?

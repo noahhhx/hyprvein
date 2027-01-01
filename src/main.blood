@@ -100,14 +100,16 @@ priv fn address(text: str) -> std.sys.Ipv4Addr fails { Failed } {
 }
 
 /// The settings from `file`, which must be there, or else from the first file the XDG rules find.
-priv fn load(file: Option<str>) -> config.Loaded needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { Failed } {
+priv fn load(file: Option<str>) -> config.Loaded needs { std.sys.Fs, std.sys.Env } fails { Failed } {
     if file is .Some(path) {
         let settings = config.read(path) catch { config.Problem { why } => fail Failed { why } }
         return config.Loaded { path: .Some(path.clone()), wanted: path.clone(), settings }
     }
-    let loaded = config.find(config.here()) catch { config.Problem { why } => fail Failed { why } }
-    for w in loaded.warnings { std.sys.Stdio.eprintln("warning: $w") }
-    loaded
+    config.find(config.here()) catch { config.Problem { why } => fail Failed { why } }
+}
+
+priv fn warn(warnings: Vec<str>) needs { std.sys.Stdio } {
+    for w in warnings { std.sys.Stdio.eprintln("warning: $w") }
 }
 
 /// The computers the config file names, or how to name one: `what` is what is to be done with
@@ -151,6 +153,7 @@ priv fn paired_with(l: config.Loaded, words: Vec<str>) -> std.sys.Ipv4Addr fails
 }
 
 priv fn run_pair(l: config.Loaded, words: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock } fails { Failed } {
+    warn(l.warnings)
     let ip = paired_with(l, words)?
     let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
     pair(ip, place, l.settings.port)?
@@ -168,17 +171,30 @@ priv fn shared_with(l: config.Loaded, named: Vec<str>) -> Vec<config.Peer> fails
     configured(l, "share with", "share EDGE PEER_IP")?
 }
 
-priv fn run_share(l: config.Loaded, words: Vec<str>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed, BadEdge } {
-    let cfg = l.settings
+/// What `share` runs with, and the warnings about files skipped on the way to it: the settings of
+/// `load`, with the computers `shared_with` gives in place of `peers`, and the `spin` and `stats`
+/// among the command line's `words` applied. Starting and reloading both come here, so the command
+/// line still wins after the file changes.
+priv fn resolved(file: Option<str>, words: Vec<str>) -> (config.Settings, Vec<str>) needs { std.sys.Fs, std.sys.Env } fails { Failed, BadEdge } {
+    let l = load(file)?
+    let cfg = l.settings.clone()
     let named: Vec<str> = []
     for w in words {
         if w == "spin" { cfg.spin = true } else if w == "stats" { cfg.stats = true } else { named.push(w.clone()) }
     }
-    share(cfg, shared_with(l, named)?)?
+    cfg.peers = shared_with(l, named)?
+    (cfg, l.warnings.clone())
+}
+
+priv fn run_share(file: Option<str>, words: Vec<str>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed, BadEdge } {
+    let (cfg, warnings) = resolved(file, words)?
+    warn(warnings)
+    share(cfg)?
 }
 
 /// Which file is in use, then what it makes of every setting.
 priv fn run_config(l: config.Loaded) needs { std.sys.Stdio } fails { Failed } {
+    warn(l.warnings)
     if l.path is .Some(p) {
         say("# $p")?
     } else {
@@ -198,7 +214,7 @@ priv fn run(args: Vec<str>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sy
     } else if words.len() > 0 && words[0] == "pair" {
         run_pair(load(file)?, rest)?
     } else if words.len() > 0 && words[0] == "share" {
-        run_share(load(file)?, rest)?
+        run_share(file, rest)?
     } else {
         fail Failed { why: USAGE }
     }
