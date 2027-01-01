@@ -9,6 +9,7 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       hyprvein = pkgs.callPackage ./nix/package.nix { };
+      docs = pkgs.callPackage ./nix/docs.nix { };
     in
     {
       packages.${system} = {
@@ -16,5 +17,6 @@
         hyprvein = hyprvein;
       };
       checks.${system}.default = hyprvein;
+      devShells.${system}.docs = pkgs.mkShell { packages = [ docs ]; };
     };
 }

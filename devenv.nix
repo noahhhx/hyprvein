@@ -1,10 +1,12 @@
 { pkgs, ... }:
 let
   blood = pkgs.callPackage ./nix/blood.nix { };
+  docs = pkgs.callPackage ./nix/docs.nix { };
 in
 {
   packages = [
     blood
+    docs
     pkgs.libxkbcommon
   ];
 
