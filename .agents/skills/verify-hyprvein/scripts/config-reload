@@ -1,0 +1,186 @@
+#!/usr/bin/env bash
+# Prove that saving config.toml changes a running hyprvein, between a and b.
+# Needs `vm/lab up`, bin/hyprvein on both and scripts/pair-vms run.
+# Usage: config-reload [EVIDENCE_DIR]
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)
+out=${1:-$root/artifacts/verify/config-reload-$(date +%Y%m%d-%H%M%S)}
+mkdir -p "$out"
+exec > >(tee "$out/transcript.txt") 2>&1
+
+lab() { "$root/vm/lab" "$@"; }
+at() { lab cursor "$1" | cut -d' ' -f2-; }
+pass() { echo "PASS  $*"; }
+fail() { echo "FAIL  $*"; exit 1; }
+expect() { [[ $2 == "$3" ]] && pass "$1: $2" || fail "$1: got '$2', want '$3'"; }
+eventually() { # description, then a command to retry for up to 10 s
+  local what=$1 deadline=$((SECONDS + 10)); shift
+  until "$@"; do ((SECONDS < deadline)) || fail "$what"; sleep 0.2; done
+  pass "$what"
+}
+count() { lab logs "$1" hv | grep -cF -- "$2" || true; }
+more() { (($(count "$1" "$2") > $3)); } # node, line, count before
+
+A=192.168.77.1 B=192.168.77.2
+APPLIED="applied the new settings"
+CONFIG=.config/hyprvein/config.toml
+
+finish() {
+  for node in a b; do
+    lab logs $node hv > "$out/$node-hyprvein.log" || true
+    lab stop $node hv || true
+  done
+  lab ssh b sudo pkill tcpdump || true
+  echo "evidence: $out"
+}
+
+lab doctor
+for node in a b; do
+  lab ssh $node test -x bin/hyprvein || fail "$node: no bin/hyprvein; copy it and run pair-vms"
+done
+trap finish EXIT
+
+config() { # file, peer, edge, release, port, dscp
+  printf '[[peers]]\naddress = "%s"\nedge = "%s"\n[keys]\nrelease = "%s"\n[network]\nport = %s\ndscp = %s\n' \
+    "$2" "$3" "$4" "${5:-4343}" "${6:-46}" > "$out/$1"
+}
+# Save as many editors do: write another file, then rename it over the old one.
+save() { lab copy "$1" "$out/$2" "$CONFIG.new"; lab ssh "$1" mv "$CONFIG.new" "$CONFIG"; }
+save_applied() { # node, file
+  local before; before=$(count "$1" "$APPLIED")
+  save "$1" "$2"
+  eventually "$1: applied $2" more "$1" "$APPLIED" "$before"
+}
+pid() { lab ssh "$1" systemctl --user show -P MainPID hv; }
+
+center_a() { local x y; read -r x y <<< "$(at a)"; lab move a $((640 - x)) $((400 - y)); sleep 0.3; }
+push() { # sign, b's cursor before: one push at a's edge; true once b moved
+  lab move a $((-$1 * 100)) 0; lab move a $(($1 * 200)) 0; sleep 0.3
+  [[ $(at b) != "$2" ]]
+}
+cross() { # sign (1 right, -1 left): cross to b, leave its cursor mid-screen
+  local before x y; before=$(at b)
+  center_a
+  eventually "a -> b: crossed" push "$1" "$before"
+  lab move a $(($1 * 600)) 50
+  sleep 0.3
+  away
+}
+away() { # a's mouse moves b's cursor, and not a's
+  local a b; a=$(at a) b=$(at b)
+  lab move a 0 20; sleep 0.3
+  [[ $(at a) == "$a" && $(at b) != "$b" ]] && pass "a's mouse is on b" || fail "a's mouse is not on b"
+}
+home() { # a's mouse moves a's cursor, and not b's
+  local a b; a=$(at a) b=$(at b)
+  lab move a 0 -20; sleep 0.3
+  [[ $(at a) != "$a" && $(at b) == "$b" ]] && pass "a's mouse is home" || fail "a's mouse is not home"
+}
+tap() { lab key a "$1"; sleep 0.5; }
+
+config a-start.toml $B right "CTRL + SUPER + Escape"
+config b-start.toml $A left "CTRL + SUPER + Escape"
+save a a-start.toml
+save b b-start.toml
+for node in a b; do lab start $node hv stdbuf -oL bin/hyprvein share; done
+eventually "a: connected" more a "connected to $B" 0
+eventually "b: connected" more b "connected to $A" 0
+pid_a=$(pid a) pid_b=$(pid b)
+
+echo "--- 1. a new hotkey works at the next crossing"
+cross 1; tap ctrl+meta_l+esc; home
+config a-f12.toml $B right "ALT + F12"
+save_applied a a-f12.toml
+cross 1
+tap ctrl+meta_l+esc; away
+tap alt+f12; home
+
+echo "--- 2. a change during a crossing waits for its end"
+config a-f10.toml $B right "ALT + F10"
+cross 1
+before=$(count a "$APPLIED")
+save a a-f10.toml
+sleep 2
+expect "a: nothing applied while crossing" "$(count a "$APPLIED")" "$before"
+tap alt+f10; away
+tap alt+f12; home
+eventually "a: applied once home" more a "$APPLIED" "$before"
+cross 1; tap alt+f10; home
+
+echo "--- 3. a broken file keeps the old settings and says why, once"
+before=$(count a "$APPLIED")
+sed 's/^port = .*/port = 99999/' "$out/a-f10.toml" > "$out/a-broken.toml"
+save a a-broken.toml
+set +e
+why=$(lab ssh a bin/hyprvein config 2>&1)
+set -e
+echo "hyprvein config says: $why"
+[[ $why == *"network.port"* ]] || fail "hyprvein config does not name the setting"
+eventually "a: printed the same error" more a "$why" 0
+sleep 2
+expect "a: printed it once" "$(count a "$why")" 1
+expect "a: applied nothing" "$(count a "$APPLIED")" "$before"
+cross 1; tap alt+f10; home
+
+echo "--- 4. a symlink moved to another file with the same size and time, as home-manager does"
+config a-f11.toml $B right "ALT + F11"
+lab copy a "$out/a-f10.toml" store/1/config.toml
+lab copy a "$out/a-f11.toml" store/2/config.toml
+lab ssh a sh -c "touch -d @1 store/1/config.toml store/2/config.toml; ln -sfn ~/store/1/config.toml $CONFIG"
+sleep 2
+before=$(count a "$APPLIED")
+lab ssh a sh -c "ln -s ~/store/2/config.toml $CONFIG.new && mv -T $CONFIG.new $CONFIG"
+lab ssh a stat -L -c '%n size=%s mtime=%Y' store/1/config.toml $CONFIG
+lab ssh a readlink $CONFIG
+eventually "a: applied the new target" more a "$APPLIED" "$before"
+cross 1
+tap alt+f10; away
+tap alt+f11; home
+lab ssh a rm $CONFIG
+
+echo "--- 5. b moves to a's left edge"
+config a-left.toml $B left "ALT + F11"
+config b-right.toml $A right "CTRL + SUPER + Escape"
+save_applied a a-left.toml
+save_applied b b-right.toml
+center_a
+before=$(at b)
+lab move a 800 0; sleep 0.5
+expect "b: the right edge no longer leads to it" "$(at b)" "$before"
+cross -1
+lab shot b "$out/left-b.png" > /dev/null
+tap alt+f11; home
+
+echo "--- 6. a new port and DSCP, on both"
+config a-port.toml $B left "ALT + F11" 5000 10
+config b-port.toml $A right "CTRL + SUPER + Escape" 5000 10
+save_applied a a-port.toml
+save_applied b b-port.toml
+for node in a b; do
+  lab ssh $node ss -Huan > "$out/$node-sockets.txt"
+  grep -q ':5000 ' "$out/$node-sockets.txt" && pass "$node: uses port 5000" || fail "$node: no socket on port 5000"
+  ! grep -q ':4343 ' "$out/$node-sockets.txt" && pass "$node: let port 4343 go" || fail "$node: still holds port 4343"
+done
+sleep 4 # Longer than offline_ms, so what follows needs the new sockets.
+cross -1
+tap alt+f11; home
+tos() { lab ssh b sudo timeout 3 tcpdump -i eth1 -v -n -c 4 udp and src $A 2>&1 || true; }
+tos > "$out/dscp-10.txt"
+grep -q 'tos 0x28' "$out/dscp-10.txt" && pass "a: marks packets with DSCP 10" || fail "a: no DSCP 10"
+config a-dscp.toml $B left "ALT + F11" 5000 46
+save_applied a a-dscp.toml
+tos > "$out/dscp-46.txt"
+grep -q 'tos 0xb8' "$out/dscp-46.txt" && pass "a: marks packets with DSCP 46 on the same socket" || fail "a: no DSCP 46"
+
+echo "--- 7. a computer that is not paired is refused, and b still works"
+cat "$out/a-dscp.toml" - > "$out/a-unpaired.toml" <<< $'[[peers]]\naddress = "192.168.77.9"\nedge = "top"'
+save a a-unpaired.toml
+eventually "a: says how to pair" more a "not paired with 192.168.77.9" 0
+sleep 2
+expect "a: says it once" "$(count a "not paired with 192.168.77.9")" 1
+cross -1; tap alt+f11; home
+
+expect "a: never restarted" "$(pid a)" "$pid_a"
+expect "b: never restarted" "$(pid b)" "$pid_b"
+echo "ALL PASS"
