@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Build the release files inside Ubuntu 26.04 (or newer): the plain binary, and the same
-# binary as a .deb.
+# Build the release files inside Ubuntu 26.04 (or newer): the plain binary, the same
+# binary as a .deb, and the systemd user unit for the plain binary.
 # Usage: packaging/build OUTPUT_DIR
 # The source tree is only read. All work happens in a temporary directory.
 # The Blood version and hash come from nix/blood.nix, so the pin lives once.
@@ -47,7 +47,7 @@ fi
 tar -xzf "$work/download/$tarball" -C "$work/blood"
 
 # Build from a copy so the source tree can be read-only.
-cp -r "$root/package.blood" "$root/package.lock" "$root/src" "$root/examples" "$root/LICENSE" "$work/src/"
+cp -r "$root/package.blood" "$root/package.lock" "$root/src" "$root/examples" "$root/LICENSE" "$root/packaging" "$work/src/"
 export HOME="$work/home" PATH="$work/blood:$PATH" BLOOD_CPU=generic BLOOD_TOOLCHAIN_AUTO=0
 cd "$work/src"
 blood build -o "$work/hyprvein"
@@ -70,6 +70,10 @@ pkg="$work/pkg"
 install -Dm755 "$work/hyprvein" "$pkg/usr/bin/hyprvein"
 install -Dm644 "$work/src/LICENSE" "$pkg/usr/share/doc/hyprvein/copyright"
 install -Dm644 "$work/src/examples/config.toml" "$pkg/usr/share/doc/hyprvein/examples/config.toml"
+# Starts at login: the user unit is wanted by graphical-session.target, with no systemctl command.
+install -Dm644 "$work/src/packaging/hyprvein.service" "$pkg/usr/lib/systemd/user/hyprvein.service"
+mkdir -p "$pkg/usr/lib/systemd/user/graphical-session.target.wants"
+ln -s ../hyprvein.service "$pkg/usr/lib/systemd/user/graphical-session.target.wants/hyprvein.service"
 mkdir "$pkg/DEBIAN"
 size=$(du -sk "$pkg/usr" | cut -f1)
 cat > "$pkg/DEBIAN/control" <<CONTROL
@@ -89,4 +93,5 @@ CONTROL
 
 dpkg-deb --root-owner-group --build "$pkg" "$out/hyprvein_amd64.deb"
 install -m755 "$work/hyprvein" "$out/hyprvein-linux-x86_64"
-echo "built hyprvein_amd64.deb and hyprvein-linux-x86_64 in $out"
+install -m644 "$work/src/packaging/hyprvein.service" "$out/hyprvein.service"
+echo "built hyprvein_amd64.deb, hyprvein-linux-x86_64 and hyprvein.service in $out"
