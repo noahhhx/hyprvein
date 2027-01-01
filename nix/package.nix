@@ -16,7 +16,7 @@ let
     builtins.match ''.*[[:space:]]version:[[:space:]]*"([^"]+)".*'' (builtins.readFile ../package.blood)
   );
   # The packages in package.lock, which the build sandbox has no network to fetch.
-  # When the lock changes, set `outputHash` to lib.fakeHash and take the new one from the failed build.
+  # When the lock or the Blood version changes, set `outputHash` to lib.fakeHash and take the new one from the failed build.
   packages = stdenvNoCC.mkDerivation {
     name = "hyprvein-blood-packages";
     src = lib.fileset.toSource {

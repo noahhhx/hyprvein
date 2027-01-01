@@ -13,7 +13,8 @@ blood build -o target/hyprvein
 
 Before you open a pull request, run `blood check`, `blood lint`, and `blood test`.
 
-`package.lock` pins the Blood packages. After you change it, update `outputHash` in `nix/package.nix`.
+`package.lock` pins the Blood packages. After you change it or the Blood version,
+update `outputHash` in `nix/package.nix`.
 The comment there says how.
 
 ## Test without a second computer

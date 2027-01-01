@@ -12,7 +12,7 @@ The goal is the [lowest possible latency](latency.md). Packets can go missing, a
 
 **Straight to Hyprland.** hyprvein uses Hyprland's own capture protocol, not the desktop portal. It [speaks Wayland itself](wayland.md), without libwayland or libei, and works around [some Hyprland behaviour](hyprland.md).
 
-**No Hyprland config.** hyprvein spots its hotkey, Ctrl+Super+Escape by default, among the captured keys. You don't need a bind for it. The Escape isn't sent to the other computer.
+**No Hyprland config.** hyprvein spots its hotkey, Ctrl+Super+Escape by default, among the captured keys. You don't need a bind for it. The key that completes it isn't sent to the other computer.
 
 **One plain config file.** Settings are in [TOML](config.md), where the XDG rules say.
 

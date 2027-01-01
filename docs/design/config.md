@@ -27,6 +27,6 @@ Both computers rely on some numbers, so changing one on one side would break the
 - The packet layout and the cryptography.
 - The 1 ms wait that hides [Hyprland's fake key repeat](crossing.md#holding-a-key). It matches what Hyprland does, not what you prefer.
 
-The limits on `[timeouts]` come from the heartbeat (100 ms) and the hello interval (1 second). A shorter timeout would end a healthy connection.
+The lower limits on `[timeouts]` come from the heartbeat (100 ms) and the hello interval (1 to 1.5 seconds). A shorter timeout would end a healthy connection. At the lowest `offline_ms`, one lost hello can switch the edge off for a moment.
 
 The keyboard layout comes from Hyprland's own config, so hyprvein has no second place to set it.
