@@ -5,6 +5,8 @@ edge of one screen and it appears on the computer next to it, like a
 multi-monitor setup. While it is there, everything you type goes to that
 computer, shortcuts included.
 
+Read the docs at <https://noahhhx.github.io/hyprvein/>.
+
 > [!WARNING]
 > hyprvein is an early prototype. It encrypts everything it sends, but the cryptography comes from
 > Blood's standard library, which is pre-alpha and **has not been audited**. Don't rely on it on a
@@ -97,11 +99,15 @@ second computer. `vm/lab move a 200 0` moves the first one's mouse. See
 
 Build with `blood build -o target/hyprvein`.
 
+Preview the documentation with `devenv shell -- mkdocs serve`.
+
 See [docs/design.md](docs/design.md) for how it works.
 
 ## Releasing
 
-Change `version` in `package.blood`, commit, then tag and push:
+Change `version` in `package.blood`. Rename `Unreleased` in `CHANGELOG.md` to the new version.
+Update the release tag in the Nix examples in `README.md` and `docs/install.md`. Commit, then tag
+and push:
 
 ```sh
 git tag v0.0.2
@@ -109,7 +115,8 @@ git push origin main v0.0.2
 ```
 
 CI builds and tests everything, then publishes a release with the binary, the .deb and their
-checksums. It fails if the tag is not `v` plus the version.
+checksums. It fails if the tag is not `v` plus the version. After the release, CI publishes the
+docs for it and makes them the default.
 
 ## Similar projects
 
