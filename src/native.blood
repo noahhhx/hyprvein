@@ -808,7 +808,7 @@ priv fn share_port(fds: [i32], on: bool) needs { Os } {
 /// `hyprvein pair`, finds it in use.
 pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> Option<Udp> needs { Os } {
     let fd = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return .None }
-    let _ = std.os.Libc.setsockopt(fd, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: tos(dscp) }, 4) ?? 0
+    Udp { fd }.mark(dscp)
     let port_be = std.os.htons(port)
     if !s.udps.is_empty() {
         share_port(s.udps, true)
@@ -823,6 +823,11 @@ pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8
     }
     s.udps.push(fd)
     .Some(Udp { fd })
+}
+
+/// Mark the packets sent from now on with `dscp`, as `connect` does.
+pub fn Udp.mark(u: Udp, dscp: u8) needs { Os } {
+    let _ = std.os.Libc.setsockopt(u.fd, IPPROTO_IP, IP_TOS, std.os.SockOpt { value: tos(dscp) }, 4) ?? 0
 }
 
 /// Best effort: a full buffer or an absent peer is the same as a lost packet.

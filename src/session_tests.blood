@@ -581,3 +581,25 @@ pub fn udp_pair() -> (Udp, Udp) needs { Wire } {
     let _ = Wire.socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, mut fds) ?? -1
     (Udp { fd: fds[0] }, Udp { fd: fds[1] })
 }
+
+/// The TOS byte the kernel puts on what `u` sends.
+priv fn tos_of(u: Udp) -> i32 needs { Os } {
+    let value = std.os.SockValue { bytes: [0; 128] }
+    let len = std.os.SockLen { len: 4 }
+    let _ = std.os.Libc.getsockopt(u.fd, IPPROTO_IP, IP_TOS, mut value, mut len) ?? 0
+    value.load_u32_le(0).to_i32()
+}
+
+test "a peer's socket can be marked again while it is open, and a new one has the mark it is given" {
+    provide { std.sys.Host, Os } {
+        let port: u16 = 47_312
+        let s = Session.new(0)
+        let (.Some(a), .Some(b)) = (s.connect(addr("127.0.0.2"), port, 46), s.connect(addr("127.0.0.3"), port, 0)) else { assert false }
+        assert tos_of(a) == 0xb8 && tos_of(b) == 0
+        // Only the socket marked changes.
+        a.mark(10)
+        b.mark(63)
+        assert tos_of(a) == 0x28 && tos_of(b) == 0xfc
+        s.close()
+    }
+}
