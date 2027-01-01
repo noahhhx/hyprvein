@@ -17,4 +17,5 @@ Package {
             libs: ["xkbcommon"]
         }
     }
+    deps: [Dep { name: "toml", source: .Blood }]
 }
