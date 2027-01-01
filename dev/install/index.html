@@ -813,13 +813,13 @@ sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> <
 <div class="tabbed-block">
 <p>This builds from source and doesn't use the release files. On NixOS, add the flake as an input:</p>
 <div class="highlight"><pre><span></span><code>inputs<span class="o">.</span><span class="ss">hyprvein</span> <span class="o">=</span> <span class="p">{</span>
-  <span class="ss">url</span> <span class="o">=</span> <span class="s2">"github:noahhhx/hyprvein/v0.0.2"</span><span class="p">;</span> <span class="c1"># a release tag; leave it out to follow main</span>
+  <span class="ss">url</span> <span class="o">=</span> <span class="s2">"github:noahhhx/hyprvein/v0.0.3"</span><span class="p">;</span> <span class="c1"># a release tag; leave it out to follow main</span>
   inputs<span class="o">.</span>nixpkgs<span class="o">.</span><span class="ss">follows</span> <span class="o">=</span> <span class="s2">"nixpkgs"</span><span class="p">;</span>
 <span class="p">};</span>
 </code></pre></div>
 <p>Then add <code>inputs.hyprvein.packages.x86_64-linux.default</code> to <code>environment.systemPackages</code>. NixOS then starts hyprvein at login. There is nothing more to do.</p>
 <p>Elsewhere, with flakes enabled:</p>
-<div class="highlight"><pre><span></span><code>nix<span class="w"> </span>profile<span class="w"> </span>install<span class="w"> </span>github:noahhhx/hyprvein/v0.0.2
+<div class="highlight"><pre><span></span><code>nix<span class="w"> </span>profile<span class="w"> </span>install<span class="w"> </span>github:noahhhx/hyprvein/v0.0.3
 </code></pre></div>
 </div>
 </div>
