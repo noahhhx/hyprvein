@@ -22,6 +22,16 @@ pub fn Edge.parse(name: str) -> Edge fails { BadEdge } {
     }
 }
 
+/// The word `Edge.parse` takes for it.
+pub fn Edge.name(e: Edge) -> str {
+    match e {
+        .Left => "left",
+        .Right => "right",
+        .Top => "top",
+        .Bottom => "bottom",
+    }
+}
+
 pub fn Edge.code(e: Edge) -> u32 {
     match e {
         .Left => 0,
