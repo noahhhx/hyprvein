@@ -859,6 +859,23 @@ pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8
     .Socket(Udp { fd })
 }
 
+/// Open a new socket to the peer, as `connect` does, and only then close `old`, so the port is
+/// never let go in between. Returns the socket to use from now on: the new one, `Udp.none()` when
+/// there is no route any more, or `old` when the new socket is refused.
+pub fn Session.renew(mut s: Session, old: Udp, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> Udp needs { Os } {
+    match s.connect(ip, port, dscp) {
+        .Socket(udp) => {
+            s.disconnect(old)
+            udp
+        },
+        .NoRoute => {
+            s.disconnect(old)
+            Udp.none()
+        },
+        .Refused => old,
+    }
+}
+
 /// Close the socket to one peer, which `connect` made (`Udp.none()` has none). The port stays ours as long as another socket holds it.
 pub fn Session.disconnect(mut s: Session, u: Udp) needs { Os } {
     s.udps = s.udps.filter { fd => fd != u.fd }
