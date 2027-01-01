@@ -49,6 +49,10 @@ pub const QUIT: i32 = 4
 
 pub const QUEUE: u64 = 256
 
+/// Every edge, as `open` takes them. A session that serves them all reports every barrier, and
+/// only the edges `Session.arm` is given capture.
+pub const EDGES: u32 = 0b1111
+
 /// Captured events waiting for `next`.
 pub struct Queue {
     priv items: Vec<Event>

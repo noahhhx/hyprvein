@@ -67,14 +67,15 @@ priv fn link(edge: Edge, peer: str) -> Link { Link { edge, peer: peer.clone(), c
 
 /// A node sharing with these computers, on sockets nobody reads.
 priv fn idle_with(move links: Vec<Link>) -> Node {
-    let edges: u32 = 0
-    for l in links { edges |= l.edge.bit() }
     Node {
-        s: native.Session.new(edges), links
+        s: native.Session.new(native.EDGES), links
         out: std.bytes.Bytes.new()
         sealed: std.bytes.Bytes.new()
     }
 }
+
+/// Hyprland has placed the barrier of `edge`.
+priv fn place(mut n: Node, edge: Edge, span: Span) { n.spans[edge.code().to_u64()] = .Some(span) }
 
 /// A node sharing with 10.0.0.2 through the right edge.
 priv fn idle() -> Node { idle_with([link(.Right, "10.0.0.2")]) }
@@ -103,7 +104,7 @@ priv fn advance_us(us: u64) needs { std.sys.Clock.TestControl } {
 priv fn crossing(cfg: config.Settings, now: u64) -> Node {
     let n = idle()
     n.cfg = cfg.clone()
-    n.links[0].ready = true
+    place(mut n, .Right, Span {})
     n.captured = true
     n.links[0].heard = now
     n.since = now
@@ -179,7 +180,7 @@ test "the edge goes offline after the configured silence" {
         for (offline_us, armed) in [(2_000_000u64, false), (3_000_000, true), (10_000_000, true)] {
             let n = idle()
             n.cfg = config.Settings { offline_us }
-            n.links[0].ready = true
+            place(mut n, .Right, Span {})
             n.links[0].heard = native.now_us()
             n.links[0].greeted = native.now_us()
             tick(mut n)?
@@ -232,8 +233,9 @@ test "crossings are announced unless the settings say not to" {
 priv fn live(cfg: config.Settings) -> Node needs { std.sys.Clock } {
     let n = pair_of()
     n.cfg = cfg.clone()
+    place(mut n, .Left, Span {})
+    place(mut n, .Right, Span {})
     for i in 0..2 {
-        n.links[i].ready = true
         n.links[i].heard = native.now_us()
         n.links[i].greeted = native.now_us()
     }
@@ -266,7 +268,7 @@ test "a computer that is not ready yet is not armed" {
     provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
         advance_us(10_000_000)
         let n = live(config.Settings {})
-        n.links[0].ready = false
+        n.spans[Edge.Left.code().to_u64()] = .None
         tick(mut n)?
         assert n.s.armed() == 0b10 && said() == "connected to 10.0.0.3\n"
     }
@@ -323,15 +325,15 @@ test "a crossing goes out to the computer on the edge that was crossed, and land
         advance_us(10_000_000)
         for (edge, to) in [(Edge.Left, 0u64), (Edge.Right, 1)] {
             let n = live(config.Settings {})
-            n.links[0].span = Span { x: 0.0, y: 0.0, len: 1000.0 }
-            n.links[1].span = Span { x: 1920.0, y: 0.0, len: 500.0 }
+            place(mut n, .Left, Span { x: 0.0, y: 0.0, len: 1000.0 })
+            place(mut n, .Right, Span { x: 1920.0, y: 0.0, len: 500.0 })
             on_local(mut n, origin(edge, 7, if edge == Edge.Left { 0.0 } else { 1920.0 }, 250.0))?
             assert n.tx.active && n.to == to && n.captured && n.id == 7
-            assert n.tx.along == n.links[to].edge.along(n.links[to].span, n.links[to].span.x, 250.0)
+            assert n.tx.along == n.links[to].edge.along(span_of(n, to) ?? Span {}, (span_of(n, to) ?? Span {}).x, 250.0)
         }
         let n = live(config.Settings {})
-        n.links[0].span = Span { x: 0.0, y: 0.0, len: 1000.0 }
-        n.links[1].span = Span { x: 0.0, y: 0.0, len: 500.0 }
+        place(mut n, .Left, Span { x: 0.0, y: 0.0, len: 1000.0 })
+        place(mut n, .Right, Span { x: 0.0, y: 0.0, len: 500.0 })
         on_local(mut n, origin(.Left, 1, 0.0, 250.0))?
         let left = n.tx.along
         n.tx.active = false
@@ -352,6 +354,25 @@ test "pushing through another edge while a computer's mouse is here leaves its c
         on_local(mut n, origin(.Right, 4, 1920.0, 100.0))?
         assert !n.links[1].rx.active && !n.tx.active && !n.captured
         assert said() == "handed back to 10.0.0.3\n"
+    }
+}
+
+test "the barrier of an edge nobody shares through is remembered, but never armed or captured" {
+    provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+        advance_us(10_000_000)
+        let n = idle()
+        n.links[0].heard = native.now_us()
+        n.links[0].greeted = native.now_us()
+        // Hyprland reports all four barriers, whatever we asked to arm.
+        for edge in [Edge.Left, Edge.Right, Edge.Top, Edge.Bottom] {
+            on_local(mut n, native.Event { kind: native.READY, code: 500, x: 10.0, y: 20.0, edge: edge.code() })?
+            assert n.spans[edge.code().to_u64()] == .Some(Span { x: 10.0, y: 20.0, len: 500.0 })
+        }
+        tick(mut n)?
+        assert n.s.armed() == 0b0010
+        // A crossing that is somehow reported through one is let go, not taken.
+        on_local(mut n, origin(.Top, 7, 100.0, 0.0))?
+        assert !n.captured && !n.tx.active
     }
 }
 

@@ -45,7 +45,7 @@ pub fn Edge.code(e: Edge) -> u32 {
 pub fn Edge.bit(e: Edge) -> u32 { 1 << e.code() }
 
 /// The barrier along an edge: where it starts and how long it is.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Span {
     pub x: f64 = 0.0
     pub y: f64 = 0.0

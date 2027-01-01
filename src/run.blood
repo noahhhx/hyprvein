@@ -18,8 +18,6 @@ pub struct Link {
     udp: native.Udp = native.Udp.none()
     /// Everything on the network to or from it goes through this: sealed going out, opened coming in.
     chan: Channel
-    span: Span = Span {}
-    ready: bool = false
     /// The last thing said about it: connected, as opposed to waiting. It is connected once its
     /// barrier is placed and it has been heard lately, and then its edge is armed.
     up: bool = false
@@ -46,6 +44,9 @@ pub struct Node {
     cfg: config.Settings = config.Settings {}
     s: native.Session
     links: Vec<Link> = []
+    /// Where the barrier of each edge is, by its code, once Hyprland has placed it. Every edge has
+    /// one, whether a link leads through it or not, so a link on a new edge has its span at once.
+    spans: [Option<Span>; 4] = [.None; 4]
     /// Hyprland is giving us input, under this activation id.
     captured: bool = false
     id: u32 = 0
@@ -76,6 +77,9 @@ priv fn here(n: Node) -> Option<u64> {
     }
     .None
 }
+
+/// Where link `i`'s barrier is, once it is placed.
+priv fn span_of(n: Node, i: u64) -> Option<Span> { n.spans[n.links[i].edge.code().to_u64()] }
 
 /// The link on the edge with this code.
 priv fn link_at(n: Node, edge: u32) -> Option<u64> {
@@ -160,7 +164,7 @@ priv fn send_bye(mut n: Node) needs { native.Os } {
 
 /// Put our cursor just inside the edge of link `i`, ending any capture.
 priv fn land(mut n: Node, i: u64, along: u32) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
-    let (x, y) = n.links[i].edge.inside(n.links[i].span, along)
+    let (x, y) = n.links[i].edge.inside(span_of(n, i) ?? Span {}, along)
     n.s.release(n.id, x, y)
     settle(mut n)?
 }
@@ -189,10 +193,7 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock
             n.early_y += ev.y
         }
     } else if ev.kind == native.READY {
-        if link_at(n, ev.edge) is .Some(i) {
-            n.links[i].span = Span { x: ev.x, y: ev.y, len: ev.code.to_f64() }
-            n.links[i].ready = true
-        }
+        n.spans[ev.edge.to_u64()] = .Some(Span { x: ev.x, y: ev.y, len: ev.code.to_f64() })
     } else if ev.kind == native.ENTER {
         n.early_id = ev.code
         n.early_x = 0.0
@@ -205,7 +206,7 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock
         }
         n.captured = true
         n.id = ev.code
-        let along = n.links[i].edge.along(n.links[i].span, ev.x, ev.y)
+        let along = n.links[i].edge.along(span_of(n, i) ?? Span {}, ev.x, ev.y)
         let driver = here(n)
         if driver == .Some(i) {
             // The peer's mouse pushed back through our edge: hand it back.
@@ -257,7 +258,7 @@ priv fn on_local(mut n: Node, ev: native.Event) needs { native.Os, std.sys.Clock
 }
 
 priv fn on_input(mut n: Node, i: u64, head: wire.Head, data: [u8], now: u64) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Failed } {
-    if !n.links[i].ready { return }
+    if span_of(n, i).is_none() { return }
     if head.epoch == n.links[i].rx.epoch && !n.links[i].rx.active {
         // It missed our `RETURN`.
         let along = n.links[i].returned
@@ -393,7 +394,7 @@ priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
             n.links[i].greeted = now
             send_head(mut n, i, wire.Head { kind: wire.HELLO })
         }
-        let want = n.links[i].ready && online(n, i, now)
+        let want = span_of(n, i).is_some() && online(n, i, now)
         if want != n.links[i].up {
             n.links[i].up = want
             say(if want { "connected to ${n.links[i].peer}" } else { "waiting for ${n.links[i].peer}" })?
@@ -456,12 +457,8 @@ priv fn share(cfg: config.Settings, peers: Vec<config.Peer>) needs { native.Os, 
     // Before Hyprland is touched: an unpaired computer fails here.
     let place = keys.here() catch { keys.Problem { why } => fail Failed { why } }
     let links: Vec<Link> = []
-    let edges: u32 = 0
-    for p in peers {
-        links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(place, p.address)? })
-        edges |= p.edge.bit()
-    }
-    let s = open(edges)?
+    for p in peers { links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(place, p.address)? }) }
+    let s = open(native.EDGES)?
     for i in 0..peers.len() {
         let .Some(udp) = s.connect(peers[i].address, cfg.port, cfg.dscp) else {
             fail Failed { why: "cannot use UDP port ${cfg.port} with ${links[i].peer} (is hyprvein already running?)" }
