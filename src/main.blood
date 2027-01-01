@@ -187,11 +187,10 @@ priv fn resolved(l: config.Loaded, words: Vec<str>) -> config.Settings fails { F
 }
 
 /// `resolved`, or why it failed, in the words `hyprvein config` would use. Starting and reloading
-/// both come here, so the command line still wins after the file changes. `service` is whether we run as `hyprvein service`.
+/// both come here, so the command line still wins after the file changes.
 priv fn resolve(file: Option<str>, words: Vec<str>, service: bool) -> Look needs { std.sys.Fs, std.sys.Env } {
     let l = load(file) catch { Failed { why } => return Look { found: .Wrong(why.clone()), warnings: [] } }
     let found: Found = try {
-        // A service that is turned off needs no computers: it is stopping.
         if service && !l.settings.service { Found.Settings(l.settings.clone()) } else { Found.Settings(resolved(l, words)?) }
     } catch {
         Failed { why } => Found.Wrong(why.clone()),
@@ -214,8 +213,6 @@ priv fn run_share(file: Option<str>, words: Vec<str>, service: bool) needs { nat
     share(cfg, mut reload)?
 }
 
-/// `hyprvein service`: share as `share` does, if the config file turns the service on. Whether that is so
-/// is asked before the computers are, so a file that leaves the service off needs none.
 priv fn run_service(file: Option<str>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
     let l = load(file)?
     if !l.settings.service {
