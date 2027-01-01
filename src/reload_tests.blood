@@ -500,7 +500,7 @@ test "a failed change closes what it opened, and the port stays usable as it was
         pair_with(["127.0.0.2", "127.0.0.3", "127.255.255.255"])?
         let (n, r) = lively(peer("127.0.0.2", "right"), 47_337)?
         let udp = n.links[0].udp
-        // The first new computer gets its socket, and the second cannot have one: it is a broadcast address (the loopback one: no route is needed for it to fail).
+        // `connect` refuses the loopback broadcast address with no route needed, so on any machine.
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}${peer("127.255.255.255", "top")}[network]\nport = 47337\n")
         assert !looks(mut n, mut r, 2)?
         assert said_err() == "cannot use UDP port 47337 with 127.255.255.255 (is hyprvein already running?)\nkeeping the old settings\n"
@@ -526,24 +526,19 @@ test "a link with no socket yet waits through changes, is let go when removed, a
         advance_us(10_000_000)
         pair_with(["127.0.0.2", "127.0.0.3"])?
         let (n, r) = lively("${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}", 47_339)?
-        // The second computer had no route at the start (there is none to make on any machine, so it is made here).
         n.s.disconnect(n.links[1].udp)
         n.links[1].udp = native.Udp.none()
         let first = n.links[0].udp
-        // Sending, receiving and marking on it do nothing, and the wait has nothing to watch for it.
         n.links[1].udp.send([1, 2, 3])
         n.links[1].udp.mark(0)
         let buf: [u8; 16] = [0; 16]
         assert n.links[1].udp.recv(mut buf) == 0 && n.links[1].udp.dscp() == 0 && n.s.sockets() == 1
-        // A change of edge leaves it waiting.
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "top")}[network]\nport = 47339\n")
         assert looks(mut n, mut r, 2)?
         assert n.links[1].edge == .Top && n.links[1].udp == native.Udp.none() && n.links[0].udp == first && n.s.sockets() == 1
-        // Taking it away has nothing to close, and leaves the other link.
         write_file(CONF, "${peer("127.0.0.2", "right")}[network]\nport = 47339\n")
         assert looks(mut n, mut r, 2)?
         assert n.links.len() == 1 && n.links[0].udp == first && n.s.sockets() == 1
-        // Put back, and waiting again, it gets a socket when the port changes, as every link does.
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.3", "left")}[network]\nport = 47339\n")
         assert looks(mut n, mut r, 2)?
         assert n.links.len() == 2 && n.s.sockets() == 2
@@ -570,7 +565,6 @@ test "only the service stops when the file turns it off, and it needs no compute
         assert n.cfg.service && !stopping(n, r)
         r.service = true
         assert !stopping(n, r)
-        // Off, and the computers gone from the file as well: the new settings are taken, and it stops.
         write_file(CONF, "[network]\nport = 47340\n")
         assert looks(mut n, mut r, 2)?
         assert !n.cfg.service && stopping(n, r)
@@ -598,7 +592,6 @@ test "turning the service off stops it, even when the file has a change that wou
         pair_with(["127.0.0.2"])?
         let (n, r) = booted("${peer("127.0.0.2", "right")}[service]\nenabled = true\n", 47_345)?
         r.service = true
-        // Off, with a computer that is not paired: `apply` would refuse it.
         write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.7", "left")}[network]\nport = 47345\n")
         assert looks(mut n, mut r, 2)?
         assert !n.cfg.service && stopping(n, r) && said() == "" && said_err() == ""

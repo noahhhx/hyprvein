@@ -90,7 +90,7 @@ stdenv.mkDerivation {
     install -Dm755 hyprvein $out/bin/hyprvein
     install -Dm644 LICENSE $out/share/doc/hyprvein/copyright
     install -Dm644 examples/config.toml $out/share/doc/hyprvein/examples/config.toml
-    # Starts at login. NixOS puts share/systemd/user of systemPackages in the user unit path.
+    # NixOS puts share/systemd/user of systemPackages in the user unit path.
     install -Dm644 packaging/hyprvein.service $out/share/systemd/user/hyprvein.service
     substituteInPlace $out/share/systemd/user/hyprvein.service \
       --replace-fail "ExecStart=hyprvein service" "ExecStart=$out/bin/hyprvein service"

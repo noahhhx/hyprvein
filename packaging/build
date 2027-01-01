@@ -70,7 +70,6 @@ pkg="$work/pkg"
 install -Dm755 "$work/hyprvein" "$pkg/usr/bin/hyprvein"
 install -Dm644 "$work/src/LICENSE" "$pkg/usr/share/doc/hyprvein/copyright"
 install -Dm644 "$work/src/examples/config.toml" "$pkg/usr/share/doc/hyprvein/examples/config.toml"
-# Starts at login: the user unit is wanted by graphical-session.target, with no systemctl command.
 install -Dm644 "$work/src/packaging/hyprvein.service" "$pkg/usr/lib/systemd/user/hyprvein.service"
 mkdir -p "$pkg/usr/lib/systemd/user/graphical-session.target.wants"
 ln -s ../hyprvein.service "$pkg/usr/lib/systemd/user/graphical-session.target.wants/hyprvein.service"

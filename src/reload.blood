@@ -117,7 +117,6 @@ priv fn look(mut n: Node, mut r: Reload) -> bool needs { native.Os, std.sys.Stdi
             false
         },
         .Change(new) if r.service && !new.service => {
-            // The service stops, so nothing is opened for the other settings, and none can refuse it.
             configure(mut n, new)
             r.settle.applied()
             true

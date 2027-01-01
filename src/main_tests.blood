@@ -203,7 +203,6 @@ test "a service that is off needs no computers, and one that is on needs them li
         write_file(f, "[service]\nenabled = true\n[[peers]]\naddress = \"10.0.0.2\"\nedge = \"left\"\n")
         let (on, _, fine) = resolving_as_service(f.clone())
         assert fine == "" && on.service && on.peers.len() == 1
-        // Plain share ignores the setting and needs its computers either way.
         write_file(f, "")
         let (_, _, plain) = resolving([], .Some(f.clone()), words([]))
         assert plain.contains("no computer to share with")

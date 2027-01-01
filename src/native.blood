@@ -843,7 +843,6 @@ pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8
     }
     if connected is .Some(code) {
         close_fd(fd)
-        // No route to the peer, so there is no socket to it yet. Any other error is an address we cannot use.
         return if no_route(code) { .Some(Udp.none()) } else { .None }
     }
     s.udps.push(fd)

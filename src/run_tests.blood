@@ -526,13 +526,11 @@ test "quitting ends whichever crossing is on, and tells that computer" {
     }
 }
 
-/// Which socket `u` is, for real: its inode, which no other open socket shares, where file
-/// descriptor numbers are reused as soon as one is closed. -1 for none.
+/// The socket's inode: the kernel reuses a file descriptor number as soon as it is closed.
 priv fn socket_of(u: native.Udp) -> i64 needs { std.os.Libc } {
     if u == native.Udp.none() { return -1 }
     let fd = std.os.from_raw(u.fd)
     let inode: i64 = try { fd.fstat()?.words[1] } catch { std.os.Errno { .. } => -2 }
-    // Only borrowed: it goes back without being closed.
     let _ = std.os.into_raw(move fd)
     inode
 }
@@ -542,13 +540,11 @@ test "a computer not heard from gets a new socket each greeting, and one that is
         advance_us(10_000_000)
         let n = idle_with([link(.Right, "127.0.0.2"), link(.Left, "127.0.0.3")])
         n.cfg.port = 47_341
-        // The first had no route at the start, the second has a socket, and both are silent.
         let kept = n.s.connect(ip("127.0.0.3"), 47_341, 0) ?? native.Udp.none()
         n.links[1].udp = kept
         assert n.links[0].udp == native.Udp.none() && n.s.sockets() == 1
         tick(mut n)?
         assert n.links[0].udp != native.Udp.none() && n.s.sockets() == 2 && n.links[0].udp.dscp() == 46
-        // Each greeting renews it: a socket that is really another one, and nothing piles up; the port stays ours.
         let opened = socket_of(n.links[0].udp)
         assert opened > 0
         advance_us(1_500_000)
@@ -556,7 +552,6 @@ test "a computer not heard from gets a new socket each greeting, and one that is
         assert n.s.sockets() == 2 && socket_of(n.links[0].udp) > 0 && socket_of(n.links[0].udp) != opened
         let other = native.Session.new(0)
         assert other.connect(ip("127.0.0.4"), 47_341, 0).is_none()
-        // A link that is heard is left alone, and so is one that is crossing, whatever its silence.
         let (first, second) = (socket_of(n.links[0].udp), socket_of(n.links[1].udp))
         assert first > 0 && second > 0
         advance_us(1_500_000)
@@ -565,7 +560,6 @@ test "a computer not heard from gets a new socket each greeting, and one that is
         n.links[1].rx.start(7)
         tick(mut n)?
         assert socket_of(n.links[0].udp) == first && socket_of(n.links[1].udp) == second && n.s.sockets() == 2
-        // When the port is taken at that moment the link waits without a socket, and the next try gets one.
         n.links[1].rx.stop(mut n.ops)
         n.s.disconnect(n.links[0].udp)
         n.links[0].udp = native.Udp.none()
