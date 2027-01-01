@@ -7,6 +7,7 @@
 - Share one computer's mouse and keyboard with several others, one for each screen edge. Write a `[[peers]]` for each computer in the config file, and `hyprvein share` connects to all of them. One computer going offline doesn't affect the others.
 - Each computer's cursor goes only to its neighbours. A mouse that has crossed into one computer can't pass through it to a third.
 - Changes to the config file apply when you save it, without a restart. If a crossing is on, they wait for its end. If the file has a mistake, hyprvein prints the error and keeps the old settings.
+- `hyprvein share` starts without a network. With no route to another computer it waits, and connects when a route appears, even on another network.
 
 ### Changed
 

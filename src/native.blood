@@ -798,14 +798,28 @@ priv fn share_port(fds: [i32], on: bool) needs { Os } {
     for fd in fds { let _ = std.os.Libc.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, std.os.SockOpt { value: if on { 1 } else { 0 } }, 4) ?? 0 }
 }
 
+/// `ENETDOWN`, which `std.os` has no name for.
+priv const ENETDOWN: i32 = 100
+
+/// Whether `connect` failed with `code` because there is no route to the address (yet), which
+/// is worth waiting for.
+pub fn no_route(code: i32) -> bool {
+    code == std.os.ENETUNREACH || code == std.os.EHOSTUNREACH || code == ENETDOWN || code == std.os.EADDRNOTAVAIL
+}
+
 /// Talk to one more peer on `port`, marking each packet with `dscp`, 0 to 63 (46 is Expedited
 /// Forwarding, which Wi-Fi sends from a high-priority queue). Each peer has its own socket, and
 /// connecting it makes the kernel drop packets from anyone else, and keeps a peer that is gone from
 /// filling the send buffer of another.
 ///
+/// If there is no route to the peer yet (no network, or none to that address), `connect` still
+/// succeeds, with `Udp.none()`: the peer is waited for, and `Link` reopens the socket later.
+/// `.None` is for a port that is taken, no socket at all, or an address that cannot be used.
+///
 /// The sockets share the port, which takes `SO_REUSEADDR` on all of them, but only while one is
-/// being bound. The rest of the time nobody else can take the port, so a second hyprvein, or
-/// `hyprvein pair`, finds it in use.
+/// being bound. The rest of the time nobody else can take the port while we hold a socket on it, so
+/// a second hyprvein, or `hyprvein pair`, finds it in use. With no route to any peer we hold no
+/// socket, and so no port.
 pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8) -> Option<Udp> needs { Os } {
     let fd = std.os.Libc.socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return .None }
     Udp { fd }.mark(dscp)
@@ -817,15 +831,26 @@ pub fn Session.connect(mut s: Session, ip: std.sys.Ipv4Addr, port: u16, dscp: u8
     let bound = (try std.os.Libc.bind(fd, std.os.sockaddr_in(port_be, 0), 16)).is_ok()
     share_port(s.udps, false)
     share_port([fd], false)
-    if !bound || (try std.os.Libc.connect(fd, std.os.sockaddr_in(port_be, std.os.htonl(ip.bits())), 16)).is_err() {
+    if !bound {
         close_fd(fd)
         return .None
+    }
+    let connected: Option<i32> = try {
+        std.os.Libc.connect(fd, std.os.sockaddr_in(port_be, std.os.htonl(ip.bits())), 16)?
+        .None
+    } catch {
+        std.os.Errno { code } => .Some(code),
+    }
+    if connected is .Some(code) {
+        close_fd(fd)
+        // No route to the peer, so there is no socket to it yet. Any other error is an address we cannot use.
+        return if no_route(code) { .Some(Udp.none()) } else { .None }
     }
     s.udps.push(fd)
     .Some(Udp { fd })
 }
 
-/// Close the socket to one peer, which `connect` made. The port stays ours as long as another socket holds it.
+/// Close the socket to one peer, which `connect` made (`Udp.none()` has none). The port stays ours as long as another socket holds it.
 pub fn Session.disconnect(mut s: Session, u: Udp) needs { Os } {
     s.udps = s.udps.filter { fd => fd != u.fd }
     close_fd(u.fd)
