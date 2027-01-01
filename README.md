@@ -3,6 +3,8 @@
 Share one mouse and keyboard between Hyprland computers. Push the cursor off the edge of one screen
 and it appears on the next. Everything you type follows it, shortcuts included.
 
+![The cursor crosses from the left computer to the right one, types there, and comes back](docs/assets/demo.gif)
+
 Written in [Blood](https://github.com/anomalyco/blood). **[Read the docs](https://noahhhx.github.io/hyprvein/)**
 
 > [!WARNING]

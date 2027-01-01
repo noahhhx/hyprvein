@@ -24,6 +24,8 @@ hyprvein share left 192.168.1.10    # on the right computer
 
 Push the cursor through that edge. It appears on the other computer, at the same point along the edge. Everything you type goes there too, shortcuts included. Buttons and scrolling work as well.
 
+![The cursor crosses from the left computer to the right one, types there, and comes back](assets/demo.gif)
+
 The edge can be `left`, `right`, `top` or `bottom`.
 
 To stop typing these, put them in the [config file](config.md). Then run `hyprvein share` alone.

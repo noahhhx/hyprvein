@@ -1,0 +1,5 @@
+# Leave helper scripts out of GitHub's language bar, so that it shows Blood once GitHub knows the
+# language: https://github.com/github-linguist/linguist/pull/8427
+/.agents/** -linguist-detectable
+/packaging/** -linguist-detectable
+/vm/lab -linguist-detectable
