@@ -19,6 +19,7 @@ theme:
   features:
     - content.code.copy
     - navigation.footer
+    - navigation.indexes
 
 extra_css:
   - assets/extra.css
@@ -49,5 +50,11 @@ nav:
   - Home: index.md
   - Install: install.md
   - Usage: usage.md
-  - Design: design.md
+  - Design:
+      - design/index.md
+      - Crossing screens: design/crossing.md
+      - Security: design/security.md
+      - Latency: design/latency.md
+      - Hyprland notes: design/hyprland.md
+      - Wayland and EI: design/wayland.md
   - Changelog: changelog.md

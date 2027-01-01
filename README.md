@@ -101,7 +101,7 @@ Build with `blood build -o target/hyprvein`.
 
 Preview the documentation with `devenv shell -- mkdocs serve`.
 
-See [docs/design.md](docs/design.md) for how it works.
+See [docs/design](docs/design/index.md) for how it works.
 
 ## Releasing
 
