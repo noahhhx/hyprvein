@@ -793,7 +793,10 @@
 <li><code>activated</code> and the EI events use different sockets, so either can arrive first.</li>
 <li><code>release</code> moves the cursor even when nothing is captured. hyprvein uses it to place the cursor on entry.</li>
 <li><code>activated</code> and <code>release</code> carry whole pixels in fixed-point fields, without the usual scaling by 256. hyprvein matches this. If Hyprland fixes it, the cursor will return to the wrong place.</li>
-<li>A new monitor layout drops all barriers and recreates the pointer device. hyprvein then places the barrier again.</li>
+<li>A new monitor layout drops all barriers, disables the session and recreates the pointer device. hyprvein then places the barriers of the armed edges again, and enables the session if any edge is armed.</li>
+<li><code>activated</code> carries the id of the barrier that was crossed. hyprvein gives each edge one barrier, and the id is the edge's number plus 1 (left 1, right 2, top 3, bottom 4). An <code>activated</code> that names none of ours is released at once, so it can't hold the mouse.</li>
+<li><code>clear_barriers</code> and <code>add_barrier</code> don't change whether the session is enabled or active. A barrier that isn't on the edge of a screen is a protocol error, which ends the connection.</li>
+<li><code>enable</code> sets the session to enabled whatever it was. Sent while a capture is on, or while its <code>activated</code> is on the way, it makes the later <code>release</code> do nothing, and the mouse stays captured for good. So hyprvein sends <code>enable</code> only when the first edge is armed, and <code>disable</code> only when the last is let go. Any other change swaps the barriers. It never changes the edges during a capture.</li>
 <li>If hyprvein dies during capture, Hyprland gives the mouse back. Tested with <code>kill -9</code>.</li>
 </ul>
 <h2 id="keyboards">Keyboards</h2>

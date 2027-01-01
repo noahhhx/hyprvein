@@ -842,6 +842,7 @@
 <p>Each computer first sends a hash that commits it to its own values. It reveals them only once it has the other's hash. A computer in the middle can't search for a matching code, so it gets one guess in a million per try. A changed hash ends the attempt.</p>
 <h2 id="connecting">Connecting</h2>
 <p>The handshake is <code>Noise_KK_25519_ChaChaPoly_SHA256</code>, tested against published vectors. The computer with the lower public key starts it, and starts again after 1.5 seconds of silence.</p>
+<p>With several computers, each has its own handshake and its own session keys. A packet opens only under the keys of the computer whose address it came from, so one computer can't send input as another. The kernel filters the address, and the keys prove it.</p>
 <p>An attacker could replay the first message of a handshake. Two rules stop that from doing harm:</p>
 <ul>
 <li>The answering computer keeps its old keys until a packet arrives under the new ones.</li>
@@ -853,8 +854,9 @@
 <h2 id="known-limits">Known limits</h2>
 <ul>
 <li>Packet sizes and timing are visible. They show when you type and roughly how much, but not what.</li>
-<li>A flood of forged packets can slow or block the connection.</li>
+<li>A flood of forged packets can slow or block the connection. With several computers, a flood that forges one address disturbs only that computer's connection.</li>
 <li>Keys aren't wiped from memory.</li>
+<li>Every paired computer can inject input here while its crossing is on. hyprvein never passes it on to another computer.</li>
 <li>The computer that starts handshakes can be refused if its clock is set back and hyprvein restarts there. Restart hyprvein on the other computer too, or wait until that time passes.</li>
 </ul>
 

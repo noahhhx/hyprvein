@@ -568,6 +568,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#applying-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Applying changes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#starting-at-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting at login
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-is-not-a-setting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -754,6 +776,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#applying-changes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Applying changes
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#starting-at-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Starting at login
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#what-is-not-a-setting" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -821,10 +865,23 @@
 <p>Hyprland moved to Lua for its rules, layouts and events. Its author kept the smaller hypr* tools on a plain format, because they "do not need a turing-complete scripting language". hyprvein is one of the smaller tools.</p>
 <h2 id="room-to-grow">Room to grow</h2>
 <ul>
-<li><code>[[peers]]</code> is a list, though hyprvein shares with one computer today. More computers won't change the format.</li>
+<li><code>[[peers]]</code> is a list with one table for each computer. Each computer has its own edge, so the list holds four at most.</li>
 <li>Each table covers one subject, so a new feature adds a table or a key and old files still work.</li>
 <li>Unknown names are errors, so a typo can't be ignored.</li>
 </ul>
+<h2 id="applying-changes">Applying changes</h2>
+<p>hyprvein reads the file again four times a second, but only while no crossing is on. So reading never delays input, and a change made during a crossing waits for its end.</p>
+<ul>
+<li><strong>Why not inotify.</strong> Many editors save by replacing the file, and home-manager moves a link in <code>/nix/store</code>. A new file can also appear earlier in the XDG order. Reading again finds all of these in one way.</li>
+<li><strong>Why compare settings.</strong> The files in <code>/nix/store</code> all have the same modification time. Comparing what the file says also means that editing a comment changes nothing.</li>
+<li><strong>Why read twice.</strong> An editor may empty the file before it writes it. hyprvein acts only when two reads in a row agree, so a change takes up to half a second.</li>
+<li><strong>All or nothing.</strong> hyprvein opens every new connection before it closes an old one. If one fails, the old settings stay, and hyprvein tries again at the next read.</li>
+</ul>
+<p>SIGHUP doesn't reload. It arrives when you close the terminal, and hyprvein quits.</p>
+<p>The time between reads is not a setting, because it changes only how soon a saved file takes effect.</p>
+<h2 id="starting-at-login">Starting at login</h2>
+<p><code>[service] enabled</code> is a setting, not a <code>systemctl enable</code>. The package installs the unit already enabled, so nothing has to run after installing it, and the same file that names the computers says whether to share. A dotfiles repo or a NixOS configuration then carries the whole choice. Turning it off in the file stops the service, with no second command to remember. Like the other settings, it waits for a crossing to end.</p>
+<p>When the setting is off, <code>hyprvein service</code> says so and exits with status 0. It does not idle. People who don't use hyprvein then have no process running, and systemd doesn't restart a clean exit. The unit restarts only on failure, for example a wrong config file or a computer that isn't paired yet, so the service gets going soon after you fix it.</p>
 <h2 id="what-is-not-a-setting">What is not a setting</h2>
 <p>Both computers rely on some numbers, so changing one on one side would break the connection. These stay in the code:</p>
 <ul>

@@ -379,6 +379,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Share the mouse and keyboard">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#several-computers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several computers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#start-at-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Start at login
+      
+    </span>
+  </a>
+  
 </li>
       
         <li class="md-nav__item">
@@ -771,6 +799,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Share the mouse and keyboard">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#several-computers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Several computers
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#start-at-login" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Start at login
+      
+    </span>
+  </a>
+  
 </li>
       
         <li class="md-nav__item">
@@ -840,13 +896,41 @@ hyprvein<span class="w"> </span>pair<span class="w"> </span><span class="m">192<
 hyprvein<span class="w"> </span>share<span class="w"> </span>left<span class="w"> </span><span class="m">192</span>.168.1.10<span class="w">    </span><span class="c1"># on the right computer</span>
 </code></pre></div>
 <p>Push the cursor through that edge. It appears on the other computer, at the same point along the edge. Everything you type goes there too, shortcuts included. Buttons and scrolling work as well.</p>
+<p><img alt="The cursor crosses from the left computer to the right one, types there, and comes back" src="../assets/demo.gif" /></p>
 <p>The edge can be <code>left</code>, <code>right</code>, <code>top</code> or <code>bottom</code>.</p>
 <p>To stop typing these, put them in the <a href="../config/">config file</a>. Then run <code>hyprvein share</code> alone.</p>
+<h3 id="several-computers">Several computers</h3>
+<p>One computer can share with up to four others, one for each edge. Say a laptop sits left of your desktop, and a tablet sits right of it. On the desktop, put a <code>[[peers]]</code> for each in the <a href="../config/#several-computers">config file</a> and pair with each. The laptop and the tablet each name only the desktop, through the edge that faces it. Then run <code>hyprvein share</code> on all three.</p>
+<p>The cursor moves only between neighbours. Once it is on the laptop, it can't carry on to the tablet through the desktop. Push it back to the desktop first.</p>
+<p>If one computer goes offline, its edge stops capturing and the others carry on.</p>
+<h2 id="start-at-login">Start at login</h2>
+<p>The package installs a systemd user unit that runs <code>hyprvein service</code> when you log in. It does nothing until you turn it on:</p>
+<ol>
+<li><a href="#pair-the-computers">Pair</a> the computers.</li>
+<li>
+<p>Put the other computers in the <a href="../config/">config file</a> and add:</p>
+<div class="highlight"><pre><span></span><code><span class="k">[service]</span>
+<span class="n">enabled</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="kc">true</span>
+</code></pre></div>
+</li>
+<li>
+<p>Log in again, or start it now with <code>systemctl --user start hyprvein</code>.</p>
+</li>
+</ol>
+<p>hyprvein then shares by itself at every login. If the other computer is off, or there is no network yet, it waits quietly and connects when the other one appears. Hyprland and UWSM both start <code>graphical-session.target</code>, which starts the service. Tested with Hyprland 0.57.2.</p>
+<ul>
+<li>Read the log with <code>journalctl --user -u hyprvein</code>.</li>
+<li>If the file is wrong, or a computer isn't paired, the service stops with an error and tries again a few seconds later. Fix the file and it gets going.</li>
+<li>Turning <code>enabled</code> off in the file stops the service, when no crossing is on. A crossing in progress ends first. Turn it on again with <code>systemctl --user start hyprvein</code>.</li>
+<li>To pair another computer, stop the service first with <code>systemctl --user stop hyprvein</code>. <code>hyprvein pair</code> and the service use the same port. Start the service again afterwards.</li>
+<li>Don't run <code>hyprvein share</code> beside the service. They use the same port, and the second one stops with an error, unless the service has no route to any computer yet, and so holds no port.</li>
+</ul>
 <h2 id="bring-the-cursor-back">Bring the cursor back</h2>
 <p>Press <strong>Ctrl+Super+Escape</strong>, with either left or right Ctrl and Super. The cursor returns to the computer whose mouse and keyboard you are using. Pushing the cursor back through the edge it came in by works too. You can <a href="../config/#keys-for-release">choose another hotkey</a>.</p>
 <h2 id="reference">Reference</h2>
 <div class="highlight"><pre><span></span><code>hyprvein [--config FILE] pair [PEER_IP]
 hyprvein [--config FILE] share [EDGE PEER_IP] [spin] [stats]
+hyprvein [--config FILE] service
 hyprvein [--config FILE] config
 hyprvein bench N [spin]
 </code></pre></div>
@@ -864,11 +948,15 @@ hyprvein bench N [spin]
 </tr>
 <tr>
 <td><code>pair</code></td>
-<td>Pair with the computer at <code>PEER_IP</code>, or the one in the config file. Run it on both.</td>
+<td>Pair with the computer at <code>PEER_IP</code>, or the one in the config file. With several in the file, name one. Run it on both.</td>
 </tr>
 <tr>
 <td><code>share</code></td>
-<td>Move the cursor to <code>PEER_IP</code> when it goes through <code>EDGE</code>. The keyboard follows the cursor. Without them, use the config file.</td>
+<td>Move the cursor to <code>PEER_IP</code> when it goes through <code>EDGE</code>. The keyboard follows the cursor. Without them, share with every computer in the config file.</td>
+</tr>
+<tr>
+<td><code>service</code></td>
+<td>Share with every computer in the config file, if it says <code>[service] enabled = true</code>. Otherwise say so and exit. The systemd user unit runs it. See <a href="#start-at-login">Start at login</a>.</td>
 </tr>
 <tr>
 <td><code>config</code></td>
@@ -890,8 +978,9 @@ hyprvein bench N [spin]
 </table>
 <h2 id="when-something-goes-wrong">When something goes wrong</h2>
 <p><strong>The address of a computer changed.</strong> Pairing goes by address. Pair again.</p>
-<p><strong>The peer went silent.</strong> After 0.5 seconds the mouse returns, and held buttons and keys are released. After 3 seconds the edge stops capturing until the peer is back. Both times are <a href="../config/#settings">settings</a>.</p>
-<p><strong>Nothing connects.</strong> Open UDP port 4343 on both computers. If you set another port, set it on both.</p>
+<p><strong>The peer went silent.</strong> After 0.5 seconds the mouse returns, and held buttons and keys are released. After 3 seconds the edge stops capturing until the peer is back. Both times are <a href="../config/#settings">settings</a>. Each computer has its own timers, so the others aren't affected.</p>
+<p><strong>Nothing connects.</strong> Open UDP port 4343 on every computer. If you set another port, set it on all of them.</p>
+<p><strong>There is no network yet, or it changed.</strong> hyprvein waits for the other computer and connects when it is there, even on a network you weren't on at the start.</p>
 <p><strong>You changed the keyboard layout.</strong> hyprvein reads the layout once, at start. Restart it.</p>
 
 

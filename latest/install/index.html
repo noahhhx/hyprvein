@@ -785,9 +785,9 @@
 <h1 id="install">Install</h1>
 <h2 id="requirements">Requirements</h2>
 <ul>
-<li>Hyprland 0.56 or newer on both computers. Check with <code>hyprctl version</code>. Tested with 0.57.2.</li>
+<li>Hyprland 0.56 or newer on every computer. Check with <code>hyprctl version</code>. Tested with 0.57.2.</li>
 <li>x86_64 Linux.</li>
-<li>UDP port 4343 open on both computers. You can <a href="../config/">choose another</a>.</li>
+<li>UDP port 4343 open on every computer. You can <a href="../config/">choose another</a>.</li>
 </ul>
 <p>The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for the .deb), or newer. The .deb and Nix install the library for you.</p>
 <h2 id="install-hyprvein">Install hyprvein</h2>
@@ -798,30 +798,35 @@
 sudo<span class="w"> </span>install<span class="w"> </span>-m755<span class="w"> </span>hyprvein<span class="w"> </span>/usr/local/bin/hyprvein
 </code></pre></div>
 <p>On NixOS, use the flake instead.</p>
+<p>To <a href="../usage/#start-at-login">start at login</a>, install the unit for your user and enable it:</p>
+<div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>curl<span class="w"> </span>-fL<span class="w"> </span>-o<span class="w"> </span>/etc/systemd/user/hyprvein.service<span class="w"> </span>https://github.com/noahhhx/hyprvein/releases/latest/download/hyprvein.service
+systemctl<span class="w"> </span>--user<span class="w"> </span><span class="nb">enable</span><span class="w"> </span>hyprvein
+</code></pre></div>
 </div>
 <div class="tabbed-block">
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fLO<span class="w"> </span>https://github.com/noahhhx/hyprvein/releases/latest/download/hyprvein_amd64.deb
 sudo<span class="w"> </span>apt<span class="w"> </span>install<span class="w"> </span>./hyprvein_amd64.deb
 </code></pre></div>
 <p>Run the same commands again to update.</p>
+<p>The package starts hyprvein at login. There is nothing more to do.</p>
 </div>
 <div class="tabbed-block">
 <p>This builds from source and doesn't use the release files. On NixOS, add the flake as an input:</p>
 <div class="highlight"><pre><span></span><code>inputs<span class="o">.</span><span class="ss">hyprvein</span> <span class="o">=</span> <span class="p">{</span>
-  <span class="ss">url</span> <span class="o">=</span> <span class="s2">"github:noahhhx/hyprvein/v0.0.2"</span><span class="p">;</span> <span class="c1"># a release tag; leave it out to follow main</span>
+  <span class="ss">url</span> <span class="o">=</span> <span class="s2">"github:noahhhx/hyprvein/v0.0.3"</span><span class="p">;</span> <span class="c1"># a release tag; leave it out to follow main</span>
   inputs<span class="o">.</span>nixpkgs<span class="o">.</span><span class="ss">follows</span> <span class="o">=</span> <span class="s2">"nixpkgs"</span><span class="p">;</span>
 <span class="p">};</span>
 </code></pre></div>
-<p>Then add <code>inputs.hyprvein.packages.x86_64-linux.default</code> to <code>environment.systemPackages</code>.</p>
+<p>Then add <code>inputs.hyprvein.packages.x86_64-linux.default</code> to <code>environment.systemPackages</code>. NixOS then starts hyprvein at login. There is nothing more to do.</p>
 <p>Elsewhere, with flakes enabled:</p>
-<div class="highlight"><pre><span></span><code>nix<span class="w"> </span>profile<span class="w"> </span>install<span class="w"> </span>github:noahhhx/hyprvein/v0.0.2
+<div class="highlight"><pre><span></span><code>nix<span class="w"> </span>profile<span class="w"> </span>install<span class="w"> </span>github:noahhhx/hyprvein/v0.0.3
 </code></pre></div>
 </div>
 </div>
 </div>
 <h2 id="check-the-install">Check the install</h2>
 <p>Run <code>hyprvein</code> with no arguments. It prints its usage.</p>
-<p>Next, <a href="../usage/">pair your computers</a>.</p>
+<p>Installing doesn't share anything yet. The service is off until you <a href="../usage/#start-at-login">turn it on in the config file</a>. Next, <a href="../usage/">pair your computers</a>.</p>
 
 
 

@@ -115,37 +115,6 @@ body[data-md-color-scheme="slate"][data-md-color-primary][data-md-color-accent] 
   width: 100%;
   margin: 2rem 0;
 }
-.crossing .tile { fill: var(--md-code-bg-color); stroke-width: 2; }
-.crossing .tile-left { stroke: var(--hv-cyan); }
-.crossing .tile-right { stroke: var(--hv-red); opacity: 0.3; }
-.crossing .cursor {
-  fill: var(--md-default-fg-color);
-  stroke: #0c0c0c;
-  stroke-width: 1;
-  stroke-linejoin: round;
-  transform: translate(60px, 38px);
-}
 .actions { display: flex; flex-wrap: wrap; gap: 1rem 1.5rem; align-items: center; }
 .md-typeset .actions a.quiet { color: var(--md-default-fg-color--light); }
 .md-typeset .actions a.quiet:hover { color: var(--hv-cyan); }
-
-@media (prefers-reduced-motion: no-preference) {
-  .crossing .cursor { animation: hv-cursor 6s ease-in-out infinite; }
-  .crossing .tile-left { animation: hv-left 6s linear infinite; }
-  .crossing .tile-right { animation: hv-right 6s linear infinite; }
-}
-@keyframes hv-cursor {
-  0%, 100% { transform: translate(60px, 38px); }
-  25%, 50% { transform: translate(232px, 38px); }
-  75% { transform: translate(60px, 38px); }
-}
-@keyframes hv-left {
-  0%, 11% { opacity: 1; }
-  15%, 61% { opacity: 0.3; }
-  65%, 100% { opacity: 1; }
-}
-@keyframes hv-right {
-  0%, 11% { opacity: 0.3; }
-  15%, 61% { opacity: 1; }
-  65%, 100% { opacity: 0.3; }
-}
