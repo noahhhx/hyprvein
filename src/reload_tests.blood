@@ -14,7 +14,7 @@ priv fn said_err() -> str needs { std.sys.Stdio.CaptureControl } { std.sys.Stdio
 
 /// Make `n` run with what the files say now, as `share` does at start, and make the reload for it.
 priv fn started(mut n: Node, words: Vec<str>) -> Reload needs { std.sys.Fs, std.sys.Env } {
-    let first = resolve(.None, words)
+    let first = resolve(.None, words, false)
     let .Settings(cfg) = first.found.clone() else { assert false }
     configure(mut n, cfg)
     Reload { file: .None, words: words.clone(), place: STATE, settle: Settle.new(first) }
@@ -559,4 +559,49 @@ test "a link with no socket yet waits through changes, is let go when removed, a
 test "only a missing route is waited for: the other errors of connect are an address that cannot be used" {
     assert native.no_route(std.os.ENETUNREACH) && native.no_route(std.os.EHOSTUNREACH) && native.no_route(100) && native.no_route(std.os.EADDRNOTAVAIL)
     assert !native.no_route(std.os.EACCES) && !native.no_route(std.os.EINVAL) && !native.no_route(0)
+}
+
+test "only the service stops when the file turns it off, and it needs no computer to do so" {
+    let env = xdg()
+    provide { std.sys.MemFs(), native.Os, std.sys.Clock.Test, std.sys.Env.Fixed(move env), std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        pair_with(["127.0.0.2"])?
+        let (n, r) = booted("${peer("127.0.0.2", "right")}[service]\nenabled = true\n", 47_340)?
+        assert n.cfg.service && !stopping(n, r)
+        r.service = true
+        assert !stopping(n, r)
+        // Off, and the computers gone from the file as well: the new settings are taken, and it stops.
+        write_file(CONF, "[network]\nport = 47340\n")
+        assert looks(mut n, mut r, 2)?
+        assert !n.cfg.service && stopping(n, r)
+        n.s.close()
+    }
+}
+
+test "plain share goes on when the file turns the service off" {
+    let env = xdg()
+    provide { std.sys.MemFs(), native.Os, std.sys.Clock.Test, std.sys.Env.Fixed(move env), std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        pair_with(["127.0.0.2"])?
+        let (n, r) = booted("${peer("127.0.0.2", "right")}[service]\nenabled = true\n", 47_342)?
+        write_file(CONF, "${peer("127.0.0.2", "right")}[network]\nport = 47342\n")
+        assert looks(mut n, mut r, 2)?
+        assert !n.cfg.service && !stopping(n, r) && n.links.len() == 1
+        n.s.close()
+    }
+}
+
+test "turning the service off stops it, even when the file has a change that would be refused" {
+    let env = xdg()
+    provide { std.sys.MemFs(), native.Os, std.sys.Clock.Test, std.sys.Env.Fixed(move env), std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        advance_us(10_000_000)
+        pair_with(["127.0.0.2"])?
+        let (n, r) = booted("${peer("127.0.0.2", "right")}[service]\nenabled = true\n", 47_345)?
+        r.service = true
+        // Off, with a computer that is not paired: `apply` would refuse it.
+        write_file(CONF, "${peer("127.0.0.2", "right")}${peer("127.0.0.7", "left")}[network]\nport = 47345\n")
+        assert looks(mut n, mut r, 2)?
+        assert !n.cfg.service && stopping(n, r) && said() == "" && said_err() == ""
+        n.s.close()
+    }
 }

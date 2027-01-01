@@ -18,6 +18,8 @@ pub struct Reload {
     words: Vec<str>
     /// The state directory, where the keys of the computers we are paired with are.
     place: str
+    /// Running as `hyprvein service`, which stops when the file turns `service` off.
+    service: bool = false
     settle: Settle
     /// When to look next.
     at: u64 = 0
@@ -106,13 +108,19 @@ priv fn look(mut n: Node, mut r: Reload) -> bool needs { native.Os, std.sys.Stdi
     let now = native.now_us()
     if now < r.at { return false }
     r.at = now + LOOK_US
-    let seen = r.settle.see(resolve(r.file, r.words), n.cfg)
+    let seen = r.settle.see(resolve(r.file, r.words, r.service), n.cfg)
     warn(seen.fresh)
     match seen.step {
         .Quiet => false,
         .Tell(why) => {
             keep_old(why)
             false
+        },
+        .Change(new) if r.service && !new.service => {
+            // The service stops, so nothing is opened for the other settings, and none can refuse it.
+            configure(mut n, new)
+            r.settle.applied()
+            true
         },
         .Change(new) => {
             let refused: Option<str> = try {

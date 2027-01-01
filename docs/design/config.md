@@ -32,6 +32,12 @@ SIGHUP doesn't reload. It arrives when you close the terminal, and hyprvein quit
 
 The time between reads is not a setting, because it changes only how soon a saved file takes effect.
 
+## Starting at login
+
+`[service] enabled` is a setting, not a `systemctl enable`. The package installs the unit already enabled, so nothing has to run after installing it, and the same file that names the computers says whether to share. A dotfiles repo or a NixOS configuration then carries the whole choice. Turning it off in the file stops the service, with no second command to remember. Like the other settings, it waits for a crossing to end.
+
+When the setting is off, `hyprvein service` says so and exits with status 0. It does not idle. People who don't use hyprvein then have no process running, and systemd doesn't restart a clean exit. The unit restarts only on failure, for example a wrong config file or a computer that isn't paired yet, so the service gets going soon after you fix it.
+
 ## What is not a setting
 
 Both computers rely on some numbers, so changing one on one side would break the connection. These stay in the code:

@@ -4,7 +4,7 @@ priv fn words(w: [str]) -> Vec<str> { w.to_vec() }
 
 test "the usage begins as packaging expects and names every command and the default chord" {
     assert USAGE.starts_with("usage: hyprvein pair [PEER_IP]\n")
-    for cmd in ["hyprvein share [EDGE PEER_IP] [spin] [stats]", "hyprvein config", "hyprvein bench N [spin]", "--config FILE", "Ctrl+Super+Escape"] {
+    for cmd in ["hyprvein share [EDGE PEER_IP] [spin] [stats]", "hyprvein service", "[service] enabled = true", "hyprvein config", "hyprvein bench N [spin]", "--config FILE", "Ctrl+Super+Escape"] {
         assert USAGE.contains(cmd)
     }
 }
@@ -120,7 +120,7 @@ priv fn write_file(path: str, text: str) needs { std.sys.Fs } {
 priv fn resolving(vars: [(str, str)], file: Option<str>, named: Vec<str>) -> (config.Settings, Vec<str>, str) needs { std.sys.Fs } {
     let env = std.sys.EnvMap.from(vars) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(move env) } {
-        let l = resolve(file, named)
+        let l = resolve(file, named, false)
         match l.found {
             .Settings(cfg) => (cfg.clone(), l.warnings.clone(), ""),
             .Wrong(why) => (config.Settings {}, l.warnings.clone(), why.clone()),
@@ -186,5 +186,37 @@ test "what share runs with comes from the first file in the XDG order, whichever
         write_file(t.join("home/hyprvein/config.toml")?, "[[peers]]\naddress = \"10.0.0.3\"\nedge = \"right\"\n")
         let (second, _, _) = resolving(vars, .None, words([]))
         assert second.port == 4343 && second.peers == [config.Peer { address: ip("10.0.0.3"), edge: .Right }]
+    }
+}
+
+test "a service that is off needs no computers, and one that is on needs them like share" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let f = t.join("c.toml")?
+        write_file(f, "")
+        let (off, _, why) = resolving_as_service(f.clone())
+        assert why == "" && !off.service && off.peers.is_empty()
+        write_file(f, "[service]\nenabled = true\n")
+        let (_, _, alone) = resolving_as_service(f.clone())
+        assert alone.contains("no computer to share with")
+        write_file(f, "[service]\nenabled = true\n[[peers]]\naddress = \"10.0.0.2\"\nedge = \"left\"\n")
+        let (on, _, fine) = resolving_as_service(f.clone())
+        assert fine == "" && on.service && on.peers.len() == 1
+        // Plain share ignores the setting and needs its computers either way.
+        write_file(f, "")
+        let (_, _, plain) = resolving([], .Some(f.clone()), words([]))
+        assert plain.contains("no computer to share with")
+    }
+}
+
+priv fn resolving_as_service(file: str) -> (config.Settings, Vec<str>, str) needs { std.sys.Fs } {
+    let env = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move env) } {
+        let l = resolve(.Some(file.clone()), [], true)
+        match l.found {
+            .Settings(cfg) => (cfg.clone(), l.warnings.clone(), ""),
+            .Wrong(why) => (config.Settings {}, l.warnings.clone(), why.clone()),
+        }
     }
 }

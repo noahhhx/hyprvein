@@ -477,6 +477,9 @@ priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.
     Channel.new(secret, key)
 }
 
+/// Whether we run as `hyprvein service` and the file has turned it off.
+priv fn stopping(n: Node, r: Reload) -> bool { r.service && !n.cfg.service }
+
 /// Share the mouse and keyboard with each of `cfg.peers` through its edge until Hyprland goes away or we are told to stop.
 /// `reload` finds out what to do when the config file changes.
 priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
@@ -525,6 +528,13 @@ priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.s
         while n.s.next(mut ev) { on_local(mut n, ev)? }
         tick(mut n)?
         // New settings change which edges are armed, so tick again before waiting.
-        if look(mut n, mut reload)? { tick(mut n)? }
+        if look(mut n, mut reload)? {
+            if stopping(n, reload) {
+                say("the service is turned off in the config file: stopping")?
+                quit(mut n)?
+                return
+            }
+            tick(mut n)?
+        }
     }
 }
