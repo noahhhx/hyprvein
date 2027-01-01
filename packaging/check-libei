@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Compare the EI protocol that src/ei.blood follows with the one in libei's latest release.
+
+Prints what differs in the interfaces hyprvein uses. With --open-issue, also opens a GitHub issue
+about it, once per release. Wording changes in the protocol's documentation are ignored.
+"""
+
+import argparse
+import difflib
+import json
+import re
+import subprocess
+import tempfile
+import xml.etree.ElementTree as ET
+
+# The release src/ei.blood follows. Raise it once src/ei.blood handles a newer one.
+FOLLOWED = "1.6.0"
+UPSTREAM = "https://gitlab.freedesktop.org/libinput/libei.git"
+# Iface.announced in src/ei.blood, and the handshake itself.
+USED = [f"ei_{name}" for name in (
+    "handshake", "connection", "callback", "pingpong", "seat", "device", "pointer", "scroll", "button", "keyboard",
+)]
+PROSE = {"summary"}
+
+
+def run(*cmd, **kwargs):
+    return subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True, **kwargs).stdout
+
+
+def latest(url):
+    """The newest release tag. libei tags release candidates as x.y.9zz."""
+    tags = re.findall(r"refs/tags/(\d+)\.(\d+)\.(\d+)$", run("git", "ls-remote", "--tags", url), re.M)
+    return ".".join(map(str, max(v for v in (tuple(map(int, t)) for t in tags) if v[2] < 900)))
+
+
+def protocol(url, tag):
+    """Each interface at `tag`, as lines that leave out the documentation."""
+    with tempfile.TemporaryDirectory() as repo:
+        run("git", "init", "-q", "--bare", repo)
+        run("git", "-C", repo, "fetch", "-q", "--depth=1", url, f"refs/tags/{tag}:refs/tags/{tag}")
+        root = ET.fromstring(run("git", "-C", repo, "show", f"{tag}:proto/protocol.xml"))
+    return {i.get("name"): list(lines(i)) for i in root.iter("interface")}
+
+
+def lines(node, depth=0):
+    if node.tag == "description":
+        return
+    attributes = "".join(f" {k}={v}" for k, v in sorted(node.attrib.items()) if k not in PROSE)
+    yield "  " * depth + node.tag + attributes
+    for child in node:
+        yield from lines(child, depth + 1)
+
+
+def open_issue(title, body):
+    """Closed issues count too, so one that was dealt with doesn't come back."""
+    found = json.loads(run("gh", "issue", "list", "--state", "all", "--limit", "1000", "--json", "title,url"))
+    for issue in found:
+        if issue["title"] == title:
+            print(f"Already reported: {issue['url']}")
+            return
+    print(run("gh", "issue", "create", "--title", title, "--body-file", "-", input=body))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--open-issue", action="store_true", help="open a GitHub issue if anything differs")
+    parser.add_argument("--upstream", default=UPSTREAM, help="libei repository to read (default: %(default)s)")
+    args = parser.parse_args()
+
+    newest = latest(args.upstream)
+    print(f"src/ei.blood follows libei {FOLLOWED}. The latest release is {newest}.")
+    old, new = protocol(args.upstream, FOLLOWED), protocol(args.upstream, newest)
+
+    added = sorted(new.keys() - old.keys())
+    extra = f"New interfaces, which hyprvein doesn't use: {', '.join(added)}." if added else ""
+    if extra:
+        print(extra)
+    diff = [line for name in USED for line in difflib.unified_diff(
+        old[name], new.get(name, []), f"{name} {FOLLOWED}", f"{name} {newest}", lineterm="",
+    )]
+    if not diff:
+        print("The interfaces hyprvein uses have not changed.")
+        return
+    changes = "\n".join(diff)
+    print(changes)
+    if args.open_issue:
+        open_issue(f"libei {newest} changes the EI protocol hyprvein uses", f"""\
+libei {newest} changes interfaces that `src/ei.blood` implements. It follows {FOLLOWED}.
+
+```diff
+{changes}
+```
+
+{extra}
+
+Nothing needs to break: both sides use the lower version of each interface. Check whether an existing \
+version changed or was dropped, update `src/ei.blood` if needed, then raise `FOLLOWED` in `packaging/check-libei`.
+""")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,39 @@
+# Watch libei's releases for changes to the protocol src/ei.blood implements, and open an issue.
+name: libei
+
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+  # Try the check itself when it changes. This opens no issue.
+  pull_request:
+    paths: [packaging/check-libei, .github/workflows/libei.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: packaging/check-libei --open-issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  try:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: packaging/check-libei
