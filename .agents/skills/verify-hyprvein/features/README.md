@@ -38,3 +38,4 @@ Each file has an H1, one paragraph, a status line, then `Sub-features`,
 | [Pairing and encryption](./pairing.md) | verified | refusal only; not encryption |
 | [Choose the edge](./choose-edge.md) | left and right verified | right edge only |
 | [Keyboard](./keyboard.md) | verified | no |
+| [Config file](./config-file.md) | verified, except some timeouts | no |

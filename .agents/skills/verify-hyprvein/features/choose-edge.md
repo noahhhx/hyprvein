@@ -3,7 +3,7 @@
 The user picks which screen edge leads to which computer. Other edges behave
 normally.
 
-Status: `share EDGE PEER_IP` works for right on `a` with left on `b`. Top and bottom not driven. No config file yet.
+Status: `share EDGE PEER_IP` works for right on `a` with left on `b`. Top and bottom not driven. The edge can also come from the [config file](./config-file.md).
 
 ## Sub-features
 
