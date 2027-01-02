@@ -9,7 +9,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "send", "recv", "sendmsg", "recvmsg", "mmap", "munmap", "memcpy", "connect", "setsockopt"
-            "getpid", "xkb_*"
+            "getpid", "xkb_*", "inotify_init1", "inotify_add_watch"
             // Only the tests' fake compositor.
             "socketpair", "close", "raise"
         ]

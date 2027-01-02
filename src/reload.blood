@@ -62,7 +62,7 @@ priv fn apply(mut n: Node, new: config.Settings, place: str) needs { native.Os, 
             links.push(l)
             kept.push(true)
         } else {
-            links.push(Link { edge: p.edge, peer, chan: open_channel(place, p.address)? })
+            links.push(Link { edge: p.edge, peer, address: p.address, chan: open_channel(place, p.address)? })
             kept.push(false)
         }
     }

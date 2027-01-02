@@ -1,0 +1,174 @@
+namespace hyprvein.status
+
+priv fn one(address: str, phase: Phase, rtt_us: u32) -> Status {
+    Status { pid: 7, service: false, peers: [PeerStatus { address: address.clone(), edge: .Right, phase, rtt_us }] }
+}
+
+priv fn two() -> Status {
+    let left = PeerStatus { address: "192.168.100.200", edge: .Left, phase: .Waiting, rtt_us: 0 }
+    let right = PeerStatus { address: "10.0.0.2", edge: .Right, phase: .Away, rtt_us: 812 }
+    Status { pid: 4_000_000, service: true, peers: [left, right] }
+}
+
+priv fn readable(w: Watcher) -> bool needs { std.os.Libc } {
+    let p = std.os.poll_batch(w.fd(), 1)
+    (std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), 1000) ?? 0) == 1
+}
+
+priv fn scribble(d: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(std.path.join(d, "status"), .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.truncate(fd, 0)?
+    let _ = std.sys.Fs.write_at(fd, 0, text)?
+}
+
+test "a watcher sees each status published, and none once the publisher closes" {
+    provide { std.sys.Host, std.os.Libc, Inotify } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        let w = match Watcher.open(.Some(d.clone())) {
+            .Some(w) => w,
+            .None => Watcher { inotify: -1, path: "" },
+        }
+        assert w.fd() >= 0
+        assert std.sys.Fs.stat(d)?.mode & 0o777 == 0o700
+        assert w.read().is_none()
+
+        let p = Publisher.open(.Some(d.clone()))
+        assert p.live()
+        p.publish(two())
+        assert readable(w) && w.read() == .Some(two()) && current(.Some(d.clone())) == .Some(two())
+
+        p.publish(one("10.0.0.2", .Here, 0))
+        assert readable(w) && w.read() == .Some(one("10.0.0.2", .Here, 0))
+        assert !std.sys.Fs.read_text(std.path.join(d, "status"))?.contains("192.168.100.200")
+
+        p.close()
+        assert readable(w) && w.read().is_none() && current(.Some(d.clone())).is_none()
+        assert std.sys.Fs.read_text(std.path.join(d, "status"))? == ""
+        w.close()
+    }
+}
+
+/// A child with the same open file, which keeps the lock until it exits.
+priv fn holding(fd: i32, seconds: str) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    defer { let _ = std.sys.ProcSys.actions_destroy(mut actions) }
+    let _ = std.sys.ProcSys.actions_dup(mut actions, fd, 9)
+    let pid = std.sys.SpawnPid { value: 0 }
+    let argv: Vec<str> = ["sleep", seconds.clone()]
+    assert std.sys.ProcSys.spawn_attrs(mut pid, "sleep", .Some(actions), .None, argv, [])? == 0
+    pid.value
+}
+
+test "a lock held by a process that is going is waited for" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        let p = Publisher.open(.Some(d.clone()))
+        let pid = holding(p.fd, "0.3")?
+        p.close()
+        assert free_soon(.Some(d.clone()))
+        let status = std.sys.SpawnStatus { value: 0 }
+        assert std.sys.ProcSys.wait(pid, mut status, 0)? == pid
+    }
+}
+
+test "publishing the same status again leaves the file alone" {
+    provide { std.sys.Host, std.os.Libc, Inotify } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        let p = Publisher.open(.Some(d.clone()))
+        p.publish(two())
+        let file = std.path.join(d, "status")
+        let before = std.sys.Fs.read_text(file)?
+        p.publish(two())
+        assert std.sys.Fs.read_text(file)? == before
+        p.close()
+    }
+}
+
+test "a holder that dies without closing is gone, whatever it left in the file" {
+    provide { std.sys.Host, std.os.Libc, Inotify } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        let w = match Watcher.open(.Some(d.clone())) {
+            .Some(w) => w,
+            .None => Watcher { inotify: -1, path: "" },
+        }
+        let p = Publisher.open(.Some(d.clone()))
+        p.publish(two())
+        assert w.read() == .Some(two())
+        // What the kernel does with the descriptors of a killed process.
+        std.os.close_quiet(std.os.from_raw(p.fd))
+        assert std.sys.Fs.read_text(std.path.join(d, "status"))?.contains("10.0.0.2")
+        assert readable(w) && w.read().is_none() && current(.Some(d.clone())).is_none()
+
+        let next = Publisher.open(.Some(d.clone()))
+        assert w.read().is_none()
+        next.publish(one("10.0.0.3", .Connected, 5))
+        assert w.read() == .Some(one("10.0.0.3", .Connected, 5))
+        next.close()
+        w.close()
+    }
+}
+
+test "a half written file is not a status, and the last whole one stands" {
+    provide { std.sys.Host, std.os.Libc, Inotify } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        let w = match Watcher.open(.Some(d.clone())) {
+            .Some(w) => w,
+            .None => Watcher { inotify: -1, path: "" },
+        }
+        let p = Publisher.open(.Some(d.clone()))
+        p.publish(two())
+        assert w.read() == .Some(two())
+        let cut = "status 2\npid 9\nservice false\npeer 10.0.0.9 top here 0\n"
+        for torn in ["", "status", cut.clone(), "${cut}end 1\n", "${cut}end "] {
+            scribble(d, torn)?
+            assert w.read() == .Some(two())
+            assert current(.Some(d.clone())).is_none()
+        }
+        scribble(d, "${cut}end 2\nwhat a longer one left behind\n")?
+        let whole = Status { pid: 9, service: false, peers: [PeerStatus { address: "10.0.0.9", edge: .Top, phase: .Here, rtt_us: 0 }] }
+        assert w.read() == .Some(whole)
+        p.close()
+        w.close()
+    }
+}
+
+test "a second process gets no status while the first holds the lock" {
+    provide { std.sys.Host, std.os.Libc, Inotify } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        let first = Publisher.open(.Some(d.clone()))
+        first.publish(two())
+        let second = Publisher.open(.Some(d.clone()))
+        assert !second.live()
+        second.publish(one("10.0.0.3", .Connected, 5))
+        second.close()
+        assert current(.Some(d.clone())) == .Some(two())
+        first.close()
+    }
+}
+
+test "without a runtime directory there is no status and no error" {
+    provide { std.sys.Host, std.os.Libc, Inotify } {
+        assert dir(.None).is_none() && dir(.Some("")).is_none() && dir(.Some("run/user/1000")).is_none()
+        assert dir(.Some("/run/user/1000")) == .Some("/run/user/1000/hyprvein")
+        let p = Publisher.open(.None)
+        assert !p.live()
+        p.publish(two())
+        p.close()
+        assert Watcher.open(.None).is_none() && current(.None).is_none()
+        assert !Publisher.open(.Some("/nonexistent/run/hyprvein")).live()
+    }
+}
