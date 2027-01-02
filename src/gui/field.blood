@@ -1,0 +1,73 @@
+/// A single-line text field. It holds printable ASCII only, so a byte is a column.
+namespace hyprvein.gui
+
+priv const FIELD_MAX: u64 = 64
+
+@derive(Copy, Eq, Show)
+pub enum Caret {
+    At(u64)
+    All
+}
+
+@derive(Eq)
+pub struct Field {
+    pub text: str = ""
+    pub caret: Caret = .At(0)
+}
+
+pub fn Field.selected(text: str) -> Field { Field { text: text.clone(), caret: .All } }
+
+priv fn Field.at(f: Field) -> u64 {
+    match f.caret {
+        .At(n) => std.num.min(n, f.text.len()),
+        .All => f.text.len(),
+    }
+}
+
+priv fn Field.splice(mut f: Field, from: u64, to: u64, with: str) {
+    let out = f.text[0..from].clone()
+    out.push(with)
+    out.push(f.text[to..f.text.len()])
+    f.text = out
+    f.caret = .At(from + with.len())
+}
+
+pub fn Field.insert(mut f: Field, typed: str) {
+    if f.caret == .All {
+        f.text = ""
+        f.caret = .At(0)
+    }
+    let kept = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(typed) {
+        if b >= 0x20 && b < 0x7f && f.text.len() + kept.len() < FIELD_MAX { kept.push_byte(b) }
+    }
+    let at = f.at()
+    f.splice(at, at, kept.to_str() ?? "")
+}
+
+pub fn Field.paste(mut f: Field, text: str) {
+    let lines = text.lines()
+    if !lines.is_empty() { f.insert(lines[0].trim()) }
+}
+
+pub fn Field.edit(mut f: Field, key: Key, ctrl: bool) {
+    let at = f.at()
+    let all = f.caret == .All
+    match key {
+        .Backspace | .Delete if all => f.splice(0, f.text.len(), ""),
+        .Backspace if ctrl => f.splice(0, at, ""),
+        .Backspace if at > 0 => f.splice(at - 1, at, ""),
+        .Delete if at < f.text.len() => f.splice(at, at + 1, ""),
+        .Left => f.caret = .At(if all || at == 0 { 0 } else { at - 1 }),
+        .Right => f.caret = .At(if all { f.text.len() } else { std.num.min(at + 1, f.text.len()) }),
+        .Home => f.caret = .At(0),
+        .End => f.caret = .At(f.text.len()),
+        _ => (),
+    }
+}
+
+pub fn Field.first(f: Field, columns: u64) -> u64 {
+    if f.caret == .All { return 0 }
+    let at = f.at()
+    if at > columns { at - columns } else { 0 }
+}

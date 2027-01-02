@@ -1,0 +1,50 @@
+namespace hyprvein.gui
+
+priv fn keyed_in(text: str) -> Field {
+    let f = Field {}
+    f.insert(text)
+    f
+}
+
+test "typing goes in at the caret, and backspace and delete take from either side" {
+    let f = keyed_in("10.0.2")
+    f.edit(.Left, false)
+    f.insert("0.")
+    assert f.text == "10.0.0.2"
+    f.edit(.Backspace, false)
+    assert f.text == "10.0.02"
+    f.edit(.Home, false)
+    f.edit(.Delete, false)
+    assert f.text == "0.0.02"
+    f.edit(.Backspace, false)
+    assert f.text == "0.0.02"
+    f.edit(.End, false)
+    f.edit(.Delete, false)
+    assert f.text == "0.0.02"
+}
+
+test "a selected field is replaced by what is typed" {
+    let f = Field.selected("4343")
+    f.insert("5000")
+    assert f.text == "5000"
+    let g = Field.selected("4343")
+    g.edit(.Backspace, false)
+    assert g.text == ""
+}
+
+test "a paste takes the first line, trimmed, and leaves out what a field cannot hold" {
+    let f = Field {}
+    f.paste("  192.168.1.20\t\nand more")
+    assert f.text == "192.168.1.20"
+    let g = Field {}
+    g.insert("é1→2")
+    assert g.text == "12"
+}
+
+test "a long text scrolls to keep the caret in sight" {
+    let f = keyed_in("CTRL + SUPER + Escape")
+    assert f.first(30) == 0
+    assert f.first(10) == 11
+    f.edit(.Home, false)
+    assert f.first(10) == 0
+}

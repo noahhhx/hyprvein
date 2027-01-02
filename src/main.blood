@@ -7,8 +7,9 @@ priv const USAGE: str = """
            hyprvein share [EDGE PEER_IP] [spin] [stats]
            hyprvein service
            hyprvein config
+           hyprvein gui
            hyprvein bench N [spin]
-           hyprvein --config FILE pair|share|service|config ...
+           hyprvein --config FILE pair|share|service|config|gui ...
 
     pair    run it on both computers, each naming the other: PEER_IP, or the [[peers]] address in the config file.
             With several [[peers]], name one. Each shows a code: type the code the other shows.
@@ -19,6 +20,8 @@ priv const USAGE: str = """
     service share as `share` does with no words, if the config file says [service] enabled = true, and otherwise
             say so and exit. It is what the systemd user unit runs at login, and stops when the file turns it off.
     config  show which config file is in use and the settings that result. It exits 1 if the file is wrong.
+    gui     open a window to add and pair computers, start and stop sharing, and change the settings.
+            Closing it leaves sharing as it is.
     bench   time N motions on this computer: virtual mouse -> Hyprland -> capture
     spin    poll without sleeping: lower latency, one busy core
     stats   print round-trip times to the peer
@@ -229,7 +232,7 @@ priv fn run_config(l: config.Loaded) needs { std.sys.Stdio } fails { Failed } {
     say(config.render(l.settings).trim())?
 }
 
-priv fn run(args: Vec<str>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Env } fails { Failed } {
+priv fn run(args: Vec<str>) needs { gui.Os, status.Inotify, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Env } fails { Failed } {
     let (file, words) = split_config(args)?
     let rest = if words.len() > 0 { words.slice(1, words.len()) } else { [] }
     if words.len() >= 2 && words[0] == "bench" {
@@ -242,13 +245,15 @@ priv fn run(args: Vec<str>) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sy
         run_share(file, rest, false)?
     } else if words.len() == 1 && words[0] == "service" {
         run_service(file)?
+    } else if words.len() == 1 && words[0] == "gui" {
+        gui.show(file)?
     } else {
         fail Failed { why: USAGE }
     }
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } {
-    provide { native.Os } {
+    provide { gui.Os, status.Inotify } {
         try {
             run(std.os.args())?
             0

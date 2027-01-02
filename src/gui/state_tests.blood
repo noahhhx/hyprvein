@@ -1,0 +1,406 @@
+namespace hyprvein.gui
+
+priv fn lan(last: u8) -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.from_octets([10, 0, 0, last]) }
+
+priv fn desk_with(text: str, paired: Vec<std.sys.Ipv4Addr>) -> Desk {
+    match try hyprvein.config.parse(text) {
+        .Ok(settings) => Desk { path: "config.toml", settings: settings.clone(), paired: paired.clone() },
+        .Err(p) => Desk { path: "config.toml", broken: .Some(p.why.clone()) },
+    }
+}
+
+priv fn one_peer() -> Desk { desk_with("[[peers]]\naddress = \"10.0.0.2\"\nedge = \"right\"\n", [lan(2)]) }
+
+priv fn running(phase: hyprvein.status.Phase) -> hyprvein.status.Status {
+    let peer = hyprvein.status.PeerStatus { address: "10.0.0.2", edge: .Right, phase, rtt_us: 712 }
+    hyprvein.status.Status { pid: 7, service: false, peers: [peer] }
+}
+
+priv fn laid(s: State, width: i32, height: i32) -> Screen {
+    let v = Screen.new()
+    view(s, width, height, 120, mut v)
+    v
+}
+
+priv fn send(mut s: State, msg: Msg) -> Vec<Effect> {
+    let v = laid(s, 960, 640)
+    update(mut s, v, msg)
+}
+
+priv fn spot(v: Screen, act: Act) -> Option<(i32, i32)> {
+    for h in v.hits {
+        if h.act == act { return .Some((h.rect.x + h.rect.w / 2, h.rect.y + h.rect.h / 2)) }
+    }
+    .None
+}
+
+priv fn offered(s: State, act: Act) -> bool { spot(laid(s, 960, 2000), act).is_some() }
+
+priv fn click(mut s: State, act: Act) -> Vec<Effect> {
+    let v = laid(s, 960, 2000)
+    let assert .Some((x, y)) = spot(v, act)
+    let _ = update(mut s, v, .Point { x, y })
+    let out = update(mut s, v, .Press)
+    for e in update(mut s, v, .Release) { out.push(e.clone()) }
+    out
+}
+
+priv fn press(mut s: State, key: Key) -> Vec<Effect> { send(mut s, .Key { key, text: "", ctrl: false, shift: false }) }
+
+priv fn chars(mut s: State, text: str) {
+    for c in std.bytes.of_str(text) {
+        let one = std.bytes.Bytes.new()
+        one.push_byte(c)
+        let _ = send(mut s, .Key { key: .Char, text: one.to_str() ?? "", ctrl: false, shift: false })
+    }
+}
+
+priv fn shortcut(mut s: State, letter: str) -> Vec<Effect> { send(mut s, .Key { key: .Char, text: letter.clone(), ctrl: true, shift: false }) }
+
+priv fn words(s: State) -> str { laid(s, 960, 2000).scene.text.to_str() ?? "" }
+
+priv fn added(edge: hyprvein.Edge, last: u8) -> hyprvein.edit.Change {
+    .AddPeer(hyprvein.config.Peer { address: lan(last), edge })
+}
+
+priv fn typed_left(mut s: State, address: str) -> Vec<Effect> {
+    let _ = click(mut s, .Slot(.Left))
+    chars(mut s, address)
+    press(mut s, .Enter)
+}
+
+priv fn adding_while_sharing() -> State {
+    let s = State.new(one_peer(), .Some(running(.Connected)))
+    assert typed_left(mut s, "10.0.0.3") == [Effect.Stop]
+    assert send(mut s, .Sharing(.None)) == [Effect.Reload, .OpenPair(lan(3))]
+    let _ = send(mut s, .PairCode(4711))
+    s
+}
+
+test "a new computer is paired first, and written only once paired, before sharing starts again" {
+    let s = State.new(one_peer(), .Some(running(.Connected)))
+    let _ = typed_left(mut s, "10.0.0.3")
+    assert words(s).contains("Pairing with 10.0.0.3") && s.side(.Left).address == .Some(lan(3))
+    let _ = send(mut s, .Sharing(.None))
+    let _ = send(mut s, .Located(Own { peer: lan(3), address: "10.0.0.1" }))
+    assert words(s).contains("add 10.0.0.1 at its right")
+    let _ = send(mut s, .PairCode(4711))
+    chars(mut s, "123456")
+    assert press(mut s, .Enter) == [Effect.SavePair("123456")]
+    assert send(mut s, .PairSaved) == [Effect.ClosePair, .Save { at: .Add, change: added(.Left, 3) }, .Start, .Reload]
+    let both = "[[peers]]\naddress = \"10.0.0.2\"\nedge = \"right\"\n[[peers]]\naddress = \"10.0.0.3\"\nedge = \"left\"\n"
+    let _ = send(mut s, .Loaded(desk_with(both, [lan(2), lan(3)])))
+    assert send(mut s, .Saved(added(.Left, 3))) == [Effect.Locate(lan(3))]
+    assert words(s).contains("Paired.") && !s.pairing()
+}
+
+test "a new computer not paired is not written, the old ones are shared with again, and the address stays" {
+    let cancelled = adding_while_sharing()
+    assert press(mut cancelled, .Escape) == [Effect.ClosePair, .Start]
+    assert cancelled.field(.Address).text == "10.0.0.3" && cancelled.side(.Left).address.is_none()
+    let failed = adding_while_sharing()
+    assert send(mut failed, .PairFailed("the codes differ")) == [Effect.ClosePair, .Start]
+    assert failed.field(.Address).text == "10.0.0.3" && words(failed).contains("The codes differ")
+    assert offered(failed, .Add)
+    let closed = adding_while_sharing()
+    assert send(mut closed, .Close) == [Effect.ClosePair, .Start, .Quit]
+    let stuck = State.new(one_peer(), .Some(running(.Connected)))
+    let _ = typed_left(mut stuck, "10.0.0.3")
+    let _ = send(mut stuck, .StopFailed("cannot stop hyprvein"))
+    assert !stuck.pairing() && stuck.field(.Address).text == "10.0.0.3" && words(stuck).contains("Cannot stop")
+}
+
+test "a file that cannot be written after pairing says why, and sharing still starts" {
+    let s = adding_while_sharing()
+    chars(mut s, "123456")
+    let _ = press(mut s, .Enter)
+    assert send(mut s, .PairSaved).contains(.Start)
+    let _ = send(mut s, .Refused { at: .Add, why: "cannot save config.toml: it is read-only" })
+    assert words(s).contains("it is read-only") && s.field(.Address).text == "10.0.0.3"
+}
+
+test "a computer already paired is saved at once" {
+    let s = State.new(desk_with("", [lan(3)]), .Some(running(.Connected)))
+    assert typed_left(mut s, "10.0.0.3") == [Effect.Save { at: .Add, change: added(.Left, 3) }]
+    assert send(mut s, .Saved(added(.Left, 3))) == [Effect.Locate(lan(3))]
+    assert !s.pairing()
+}
+
+test "an address the file has already is refused before pairing" {
+    let s = State.new(one_peer(), .Some(running(.Connected)))
+    assert typed_left(mut s, "10.0.0.2").is_empty()
+    assert !s.pairing() && words(s).contains("10.0.0.2 is already on the right edge")
+}
+
+test "an address that is not one is explained, and nothing is saved" {
+    let s = State.new(desk_with("", []), .None)
+    let _ = click(mut s, .Slot(.Top))
+    chars(mut s, "10.0.0")
+    assert click(mut s, .Add).is_empty()
+    assert words(s).contains("Type four numbers")
+    chars(mut s, "0")
+    assert !words(s).contains("Type four numbers")
+}
+
+test "Start and Stop follow what the status file says" {
+    let s = State.new(one_peer(), .None)
+    assert words(s).contains("Start")
+    assert click(mut s, .Power) == [Effect.Start]
+    let _ = send(mut s, .Launched { who: .Child(9), until_ns: 1 })
+    assert words(s).contains("Starting…") && !offered(s, .Power)
+    assert send(mut s, .Sharing(.Some(running(.Connected)))) == [Effect.Reload]
+    assert words(s).contains("Sharing with 10.0.0.2") && words(s).contains("0.7 ms")
+    assert click(mut s, .Power) == [Effect.Stop]
+    assert words(s).contains("Stopping…")
+    let _ = send(mut s, .Sharing(.None))
+    assert words(s).contains("Off") && click(mut s, .Power) == [Effect.Start]
+}
+
+test "a start that fails shows why, until it is dismissed" {
+    let s = State.new(one_peer(), .None)
+    let _ = send(mut s, .StartFailed("Could not start: not paired with 10.0.0.2"))
+    assert words(s).contains("not paired with 10.0.0.2")
+    let _ = press(mut s, .Escape)
+    assert !words(s).contains("not paired with")
+}
+
+test "a reason that does not start with ASCII is shown as it is" {
+    let s = State.new(one_peer(), .None)
+    let _ = send(mut s, .StartFailed("éteint"))
+    assert words(s).contains("éteint")
+}
+
+test "a change to the file puts away why the last start failed" {
+    let s = State.new(one_peer(), .None)
+    let _ = send(mut s, .StartFailed("Could not start: not paired with 10.0.0.2"))
+    let _ = send(mut s, .Saved(.RemovePeer(lan(2))))
+    assert !words(s).contains("not paired with")
+}
+
+test "once the two have heard each other, the pairing hints are gone" {
+    let s = State.new(one_peer(), .None)
+    let _ = send(mut s, .Located(Own { peer: lan(2), address: "10.0.0.1" }))
+    assert words(s).contains("add 10.0.0.1 at its left")
+    let _ = send(mut s, .Sharing(.Some(running(.Connected))))
+    assert !words(s).contains("add 10.0.0.1")
+}
+
+test "with no computer there is nothing to start" {
+    let s = State.new(desk_with("", []), .None)
+    assert !offered(s, .Power)
+    assert words(s).contains("Off. Add a computer.")
+}
+
+test "the status says where the cursor is" {
+    let s = State.new(one_peer(), .Some(running(.Away)))
+    assert words(s).contains("Cursor on 10.0.0.2") && words(s).contains("Cursor there")
+    let _ = send(mut s, .Sharing(.Some(running(.Here))))
+    assert words(s).contains("Cursor from 10.0.0.2")
+    let _ = send(mut s, .Sharing(.Some(running(.Waiting))))
+    assert words(s).contains("Waiting for 10.0.0.2")
+}
+
+priv fn pairing_while_sharing() -> State {
+    let s = State.new(one_peer(), .Some(running(.Connected)))
+    assert click(mut s, .Pair) == [Effect.Stop]
+    assert send(mut s, .Sharing(.None)) == [Effect.Reload, .OpenPair(lan(2))]
+    let _ = send(mut s, .PairCode(4711))
+    s
+}
+
+test "pairing stops sharing first, and the typed code is the only way to save it" {
+    let s = pairing_while_sharing()
+    assert words(s).contains("004 711")
+    assert !offered(s, .SavePair) && !offered(s, .Power)
+    chars(mut s, "12345")
+    assert press(mut s, .Enter).is_empty()
+    chars(mut s, "x 6")
+    assert press(mut s, .Enter) == [Effect.SavePair("123456")]
+    s.run = .Failed("not paired with 10.0.0.2")
+    assert send(mut s, .PairSaved) == [Effect.ClosePair, .Start, .Reload]
+    assert words(s).contains("Paired.")
+    assert s.run == .Idle
+}
+
+test "sharing starts again however pairing ends" {
+    let cancelled = pairing_while_sharing()
+    assert press(mut cancelled, .Escape) == [Effect.ClosePair, .Start]
+    let clicked = pairing_while_sharing()
+    assert click(mut clicked, .CancelPair) == [Effect.ClosePair, .Start]
+    let failed = pairing_while_sharing()
+    assert send(mut failed, .PairFailed("the codes differ")) == [Effect.ClosePair, .Start]
+    assert words(failed).contains("The codes differ")
+    let closed = pairing_while_sharing()
+    assert send(mut closed, .Close) == [Effect.ClosePair, .Start, .Quit]
+}
+
+priv fn stopping_to_pair() -> State {
+    let s = State.new(one_peer(), .Some(running(.Connected)))
+    assert click(mut s, .Pair) == [Effect.Stop]
+    s
+}
+
+test "pairing can be given up while sharing is still stopping" {
+    let cancelled = stopping_to_pair()
+    assert click(mut cancelled, .CancelPair) == [Effect.ClosePair, .Start]
+    assert send(mut cancelled, .Sharing(.None)) == [Effect.Reload]
+    let escaped = stopping_to_pair()
+    assert press(mut escaped, .Escape) == [Effect.ClosePair, .Start]
+    let closed = stopping_to_pair()
+    assert send(mut closed, .Close) == [Effect.ClosePair, .Start, .Quit]
+}
+
+test "a start made while the old status is still shown is followed until the new one reports" {
+    let s = stopping_to_pair()
+    let _ = press(mut s, .Escape)
+    let _ = send(mut s, .Launched { who: .Child(9), until_ns: 1 })
+    assert words(s).contains("Starting…")
+    let _ = send(mut s, .Sharing(.Some(running(.Connected))))
+    assert words(s).contains("Sharing with 10.0.0.2")
+}
+
+test "pairing while not sharing does not start it" {
+    let s = State.new(one_peer(), .None)
+    assert click(mut s, .Pair) == [Effect.OpenPair(lan(2))]
+    assert click(mut s, .CancelPair) == [Effect.ClosePair]
+}
+
+test "a typed code may be pasted, spaces and all" {
+    let s = pairing_while_sharing()
+    assert shortcut(mut s, "v") == [Effect.Paste]
+    let _ = send(mut s, .Pasted("123 456\n"))
+    assert press(mut s, .Enter) == [Effect.SavePair("123456")]
+}
+
+priv fn port_set(value: str) -> hyprvein.edit.Change { .Set { path: "network.port", value: value.clone() } }
+
+priv fn at_port() -> State {
+    let s = State.new(one_peer(), .None)
+    let _ = click(mut s, .Advanced)
+    let _ = click(mut s, .Type(.Value(.Port)))
+    s
+}
+
+test "a setting is saved on Enter or on leaving its field, and only if it changed" {
+    let s = at_port()
+    chars(mut s, "5000")
+    assert press(mut s, .Enter) == [Effect.Save { at: .Type(.Value(.Port)), change: port_set("5000") }]
+    let t = at_port()
+    chars(mut t, "6000")
+    assert press(mut t, .Tab) == [Effect.Save { at: .Type(.Value(.Port)), change: port_set("6000") }]
+    let u = at_port()
+    assert press(mut u, .Tab).is_empty()
+    let w = at_port()
+    chars(mut w, "7")
+    assert press(mut w, .Escape).is_empty()
+    assert words(w).contains("4343")
+    let x = at_port()
+    chars(mut x, "5001")
+    assert shortcut(mut x, "q") == [Effect.Save { at: .Type(.Value(.Port)), change: port_set("5001") }, .Quit]
+}
+
+test "a refused value keeps the old one and says why by the field" {
+    let s = at_port()
+    chars(mut s, "0")
+    let _ = press(mut s, .Enter)
+    let _ = send(mut s, .Refused { at: .Type(.Value(.Port)), why: "network.port must be 1 to 65535, not 0" })
+    assert words(s).contains("4343") && words(s).contains("must be 1 to")
+}
+
+test "a file changed elsewhere shows in a field nobody typed in" {
+    let s = at_port()
+    let _ = send(mut s, .Loaded(desk_with("[network]\nport = 5005\n", [])))
+    assert words(s).contains("5005")
+    assert press(mut s, .Tab).is_empty()
+}
+
+test "a switch saves at once" {
+    let s = State.new(one_peer(), .None)
+    let change: hyprvein.edit.Change = .Set { path: "service.enabled", value: "true" }
+    assert click(mut s, .Toggle(.Login)) == [Effect.Save { at: .Toggle(.Login), change }]
+}
+
+test "while sharing runs as the service, its switch says that turning it off stops it" {
+    let on = desk_with("[service]\nenabled = true\n[[peers]]\naddress = \"10.0.0.2\"\nedge = \"right\"\n", [lan(2)])
+    let shared = running(.Connected)
+    let s = State.new(on, .Some(shared.clone()))
+    assert words(s).contains("Share when you log in")
+    let service = hyprvein.status.Status { pid: 7, service: true, peers: shared.peers.clone() }
+    let _ = send(mut s, .Sharing(.Some(service)))
+    assert words(s).contains("On. Turning it off also stops sharing")
+}
+
+test "a file with a mistake shows it, keeps the desk and offers no edit" {
+    let s = State.new(one_peer(), .None)
+    let _ = send(mut s, .Loaded(desk_with("port = 1\n", [])))
+    assert words(s).contains("Unknown setting port") && words(s).contains("10.0.0.2")
+    for act in [Act.Add, .Remove, .Pair, .Toggle(.Login), .Type(.Value(.Release)), .Move(.Top), .Power] {
+        assert !offered(s, act)
+    }
+}
+
+test "a computer only the sharing process knows shows, and can be added to the file" {
+    let s = State.new(desk_with("", [lan(2)]), .Some(running(.Connected)))
+    assert words(s).contains("10.0.0.2") && words(s).contains("Not in the config file")
+    assert click(mut s, .Add) == [Effect.Save { at: .Add, change: added(.Right, 2) }]
+}
+
+test "a computer is moved to a free edge and removed" {
+    let s = State.new(one_peer(), .None)
+    assert click(mut s, .Move(.Top)) == [Effect.Save { at: .Move(.Top), change: .MovePeer { address: lan(2), edge: .Top } }]
+    assert click(mut s, .Remove) == [Effect.Save { at: .Remove, change: .RemovePeer(lan(2)) }]
+}
+
+priv fn removed(mut s: State, address: std.sys.Ipv4Addr, left: str) -> Vec<Effect> {
+    let _ = send(mut s, .Loaded(desk_with(left, [address])))
+    send(mut s, .Saved(.RemovePeer(address)))
+}
+
+priv const OTHER: str = "[[peers]]\naddress = \"10.0.0.3\"\nedge = \"left\"\n"
+
+test "removing the last computer stops sharing" {
+    let s = State.new(one_peer(), .Some(running(.Connected)))
+    assert removed(mut s, lan(2), "") == [Effect.Stop]
+    assert words(s).contains("Stopping…")
+    // The process shares with a computer of its command line, and the file is now empty.
+    let t = State.new(desk_with(OTHER, []), .Some(running(.Connected)))
+    assert removed(mut t, lan(3), "") == [Effect.Stop]
+    let off = State.new(one_peer(), .None)
+    assert removed(mut off, lan(2), "").is_empty()
+}
+
+test "removing the only computer the process shares with stops it, and removing another does not" {
+    let s = State.new(one_peer(), .Some(running(.Connected)))
+    assert removed(mut s, lan(2), OTHER) == [Effect.Stop]
+    let t = State.new(one_peer(), .Some(running(.Connected)))
+    assert removed(mut t, lan(3), "[[peers]]\naddress = \"10.0.0.2\"\nedge = \"right\"\n").is_empty()
+}
+
+test "arrows move between the sides, and Enter on an empty one takes its address" {
+    let s = State.new(desk_with("", [lan(9)]), .None)
+    let _ = press(mut s, .Tab)
+    while s.focused() != .Some(.Slot(.Right)) { let _ = press(mut s, .Tab) }
+    let _ = press(mut s, .Up)
+    assert s.selected == .Top && s.focused() == .Some(.Slot(.Top))
+    let _ = press(mut s, .Enter)
+    chars(mut s, "10.0.0.9")
+    assert press(mut s, .Enter) == [Effect.Save { at: .Add, change: added(.Top, 9) }]
+}
+
+test "Tab in a small window scrolls what it reaches into sight" {
+    let s = State.new(one_peer(), .None)
+    let reached: u32 = 0
+    for _ in 0..20 {
+        let v = laid(s, 420, 400)
+        let _ = update(mut s, v, .Key { key: .Tab, text: "", ctrl: false, shift: false })
+        let after = laid(s, 420, 400)
+        let assert .Some(act) = s.focused()
+        for h in after.hits {
+            if h.act == act && act != .Power {
+                assert h.rect.y >= after.body.y && h.rect.y + h.rect.h <= 400
+                reached += 1
+            }
+        }
+    }
+    assert reached > 10
+}

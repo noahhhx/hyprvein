@@ -1,0 +1,74 @@
+namespace hyprvein.gui
+
+priv fn crowded() -> State {
+    let text = "[[peers]]\naddress = \"192.168.100.200\"\nedge = \"right\"\n[[peers]]\naddress = \"192.168.100.201\"\nedge = \"left\"\n"
+    let settings = (try hyprvein.config.parse(text)).ok() ?? hyprvein.config.Settings {}
+    let right = hyprvein.status.PeerStatus { address: "192.168.100.200", edge: .Right, phase: .Here, rtt_us: 123_456 }
+    let status = hyprvein.status.Status { pid: 1, service: false, peers: [right] }
+    let long = "/home/somebody/with/a/very/long/path/to/a/config/directory/hyprvein/config.toml"
+    let s = State.new(Desk { path: long, settings }, .Some(status))
+    s.advanced = true
+    s.note = .Some(Note { at: .Type(.Value(.Port)), why: "network.port must be 1 to 65535, not 100000" })
+    s
+}
+
+priv fn seen_at(s: State, width: i32, height: i32, scale120: u32) -> Screen {
+    let v = Screen.new()
+    view(s, width, height, scale120, mut v)
+    v
+}
+
+test "nothing spills out of the window at any size or scale" {
+    let s = crowded()
+    let sizes: [(i32, i32, u32); 6] = [(420, 400, 120), (525, 500, 150), (630, 600, 180), (840, 800, 240), (1280, 800, 120), (2560, 1600, 120)]
+    for i in 0u64..6 {
+        let (width, height, scale) = sizes[i]
+        let v = seen_at(s, width, height, scale)
+        for op in v.scene.ops {
+            assert op.rect.x >= -2 && op.rect.x + op.rect.w <= width + 2
+        }
+        for h in v.hits {
+            assert h.rect.x >= 0 && h.rect.x + h.rect.w <= width && h.rect.w > 0 && h.rect.h > 0
+        }
+    }
+}
+
+test "a whole address fits a side of the smallest window, and longer text ends in an ellipsis" {
+    let words = seen_at(crowded(), 420, 2000, 120).scene.text.to_str() ?? ""
+    assert words.contains("192.168.100.200") && words.contains("…")
+}
+
+test "motion that changes no hover draws nothing" {
+    let s = crowded()
+    s.pointer = .Some((4, 300))
+    let before = seen_at(s, 960, 640, 120)
+    s.pointer = .Some((6, 320))
+    let same = seen_at(s, 960, 640, 120)
+    assert damage(before.scene, same.scene).rects().is_empty()
+    let assert .Some(spot) = before.hits.find_index { h => h.act == .Slot(.Left) }
+    let r = before.hits[spot].rect
+    s.pointer = .Some((r.x + 5, r.y + 5))
+    let over = seen_at(s, 960, 640, 120)
+    let changed = damage(same.scene, over.scene)
+    assert !changed.rects().is_empty()
+    for d in changed.rects() {
+        assert d.x >= r.x && d.y >= r.y && d.x + d.w <= r.x + r.w && d.y + d.h <= r.y + r.h
+    }
+}
+
+test "the header does not scroll, and what scrolled under it does not answer there" {
+    let s = crowded()
+    s.scroll = 100_000
+    let v = seen_at(s, 420, 400, 120)
+    assert v.max_scroll > 0
+    for x in [40i32, 210, 380] {
+        for y in [14i32, 40, 66] {
+            if v.at(x, y) is .Some(h) { assert h.act == .Power }
+        }
+    }
+}
+
+test "tiles too narrow for an address still tell two computers apart" {
+    let words = seen_at(crowded(), 480, 4000, 240).scene.text.to_str() ?? ""
+    assert words.contains(".200") && words.contains(".201") && words.contains("Here")
+}

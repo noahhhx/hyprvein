@@ -1,0 +1,748 @@
+/// The state as a scene to paint, and where each thing that answers is. Pure.
+namespace hyprvein.gui
+
+priv const INK_BG: u32 = 0x0C0C0C
+priv const INK_PANEL: u32 = 0x131313
+priv const INK_LIFT: u32 = 0x1B1B1B
+priv const INK_EDGE: u32 = 0x2A2A2A
+priv const INK_EDGE_HOT: u32 = 0x484848
+priv const INK_TEXT: u32 = 0xE8E8E8
+priv const INK_DIM: u32 = 0xA0A0A0
+priv const INK_FAINT: u32 = 0x6E6E6E
+priv const INK_CYAN: u32 = 0x58E1FF
+priv const INK_CYAN_HOT: u32 = 0x9AEDFF
+priv const INK_BLOOD: u32 = 0xDC1F3A
+priv const INK_BLOOD_TEXT: u32 = 0xF4475F
+priv const INK_SELECT: u32 = 0x1D4B57
+
+priv const MAX_WIDTH: i32 = 1040
+priv const TWO_COLUMNS: i32 = 800
+
+@derive(Copy)
+pub struct Hit {
+    pub rect: Rect
+    pub act: Act
+    pub shape: Shape
+}
+
+pub struct Screen {
+    pub scene: Scene = Scene.new()
+    pub hits: Vec<Hit> = []
+    pub pinned: u64 = 0
+    pub body: Rect = Rect {}
+    pub max_scroll: i32 = 0
+    priv scale120: u32 = 120
+    priv scrolls: bool = false
+}
+
+pub fn Screen.new() -> Screen { Screen {} }
+
+priv fn Screen.px(v: Screen, n: i32) -> i32 {
+    std.num.max((n.to_i64() * v.scale120.to_i64() + 60) / 120, 1).to_i32()
+}
+
+priv fn within(r: Rect, x: i32, y: i32) -> bool { x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h }
+
+pub fn Screen.at(v: Screen, x: i32, y: i32) -> Option<Hit> {
+    for i in 0..v.hits.len() {
+        if within(v.hits[i].rect, x, y) && (y >= v.body.y) == (i >= v.pinned) { return .Some(v.hits[i]) }
+    }
+    .None
+}
+
+pub fn Screen.reveal(v: Screen, r: Rect, scroll: i32) -> i32 {
+    let at = std.num.min(scroll, v.max_scroll)
+    let gap = v.px(12)
+    let above = v.body.y + gap - r.y
+    let below = r.y + r.h + gap - (v.body.y + v.body.h)
+    let moved = if above > 0 { at - above } else if below > 0 { at + below } else { at }
+    std.num.clamp(moved, 0, v.max_scroll)
+}
+
+priv fn Screen.columns(v: Screen, r: Rect) -> u64 {
+    std.num.max((r.w - 2 * v.px(8)) / advance(v.px(13)), 0).to_u64()
+}
+
+pub fn Screen.column(v: Screen, r: Rect, field: Field, x: i32) -> u64 {
+    let step = advance(v.px(13))
+    let across = std.num.max((x - r.x - v.px(8) + step / 2) / step, 0).to_u64()
+    std.num.min(field.first(v.columns(r)) + across, field.text.len())
+}
+
+priv fn prefix(text: str, count: u64) -> str {
+    let n: u64 = 0
+    let bytes = std.bytes.of_str(text)
+    for i in 0..bytes.len() {
+        if (bytes[i] & 0xC0) == 0x80 { continue }
+        if n == count { return text[0..i].clone() }
+        n += 1
+    }
+    text.clone()
+}
+
+priv fn ellipsized(text: str, columns: u64) -> str {
+    if char_count(text) <= columns { return text.clone() }
+    if columns == 0 { return "" }
+    let out = prefix(text, columns - 1)
+    out.push("…")
+    out
+}
+
+priv fn tail_of(address: str, columns: u64) -> str {
+    let n = address.len()
+    if n <= columns || columns == 0 { return address.clone() }
+    "…${address[n + 1 - columns..n]}"
+}
+
+priv fn wrapped(text: str, width: u64) -> Vec<str> {
+    let columns = std.num.max(width, 1)
+    let lines: Vec<str> = []
+    let line = ""
+    for word in text.replace("\n", " ").split(" ") {
+        if !line.is_empty() && char_count(line) + 1 + char_count(word) <= columns {
+            line.push(" ")
+            line.push(word)
+            continue
+        }
+        if !line.is_empty() { lines.push(line.clone()) }
+        line = ""
+        line.push(word)
+        while char_count(line) > columns {
+            let head = prefix(line, columns)
+            let rest = line[head.len()..line.len()].clone()
+            lines.push(head.clone())
+            line = rest
+        }
+    }
+    if !line.is_empty() { lines.push(line.clone()) }
+    lines
+}
+
+priv fn Screen.write(mut v: Screen, x: i32, y: i32, width: i32, height: i32, text: str, size: i32, weight: Weight, color: u32) {
+    let tall = v.px(size)
+    let fits = std.num.max(width / advance(tall), 0).to_u64()
+    v.scene.text(x, y + baseline(tall, height), ellipsized(text, fits), tall, weight, color)
+}
+
+priv fn Screen.centred(mut v: Screen, r: Rect, text: str, size: i32, weight: Weight, color: u32) {
+    let wide = std.num.min(text_width(text, v.px(size)), r.w)
+    v.write(r.x + (r.w - wide) / 2, r.y, r.w, r.h, text, size, weight, color)
+}
+
+priv fn Screen.hot(v: Screen, s: State, r: Rect) -> bool {
+    let .Some((x, y)) = s.pointer else { return false }
+    within(r, x, y) && (y >= v.body.y) == v.scrolls
+}
+
+priv fn Screen.answers(mut v: Screen, r: Rect, act: Act, shape: Shape) {
+    v.hits.push(Hit { rect: r, act, shape })
+}
+
+priv fn grown(r: Rect, by: i32) -> Rect { Rect { x: r.x - by, y: r.y - by, w: r.w + 2 * by, h: r.h + 2 * by } }
+
+priv fn Screen.ring(mut v: Screen, s: State, r: Rect, act: Act, radius: i32) {
+    if !s.ring || s.focused() != .Some(act) { return }
+    let by = v.px(3)
+    v.scene.border(grown(r, by), radius + by, v.px(2), INK_CYAN)
+}
+
+priv fn Screen.tile(mut v: Screen, r: Rect, edge: u32) {
+    let radius = v.px(8)
+    v.scene.fill(r, radius, INK_PANEL)
+    v.scene.border(r, radius, v.px(1), edge)
+}
+
+@derive(Copy, Eq)
+priv enum Style {
+    Solid
+    Danger
+    Plain
+    Chosen
+    Dead
+}
+
+priv struct Control {
+    label: str
+    act: Act
+    style: Style = .Plain
+}
+
+priv fn Screen.button(mut v: Screen, s: State, r: Rect, b: Control) {
+    let radius = v.px(6)
+    let hot = b.style != .Dead && v.hot(s, r)
+    match b.style {
+        .Solid => v.scene.fill(r, radius, if hot { INK_CYAN_HOT } else { INK_CYAN }),
+        .Danger => {
+            if hot { v.scene.fill(r, radius, INK_LIFT) }
+            v.scene.border(r, radius, v.px(1), INK_BLOOD)
+        },
+        .Plain => {
+            if hot { v.scene.fill(r, radius, INK_LIFT) }
+            v.scene.border(r, radius, v.px(1), if hot { INK_EDGE_HOT } else { INK_EDGE })
+        },
+        .Chosen => {
+            v.scene.fill(r, radius, INK_LIFT)
+            v.scene.border(r, radius, v.px(1), INK_CYAN)
+        },
+        .Dead => v.scene.border(r, radius, v.px(1), INK_EDGE),
+    }
+    let color = match b.style {
+        .Solid => INK_BG,
+        .Danger => INK_BLOOD_TEXT,
+        .Plain => INK_TEXT,
+        .Chosen => INK_CYAN,
+        .Dead => INK_FAINT,
+    }
+    let weight: Weight = if b.style == .Solid { .SemiBold } else { .Regular }
+    v.centred(r, b.label, 13, weight, color)
+    if b.style == .Dead { return }
+    v.answers(r, b.act, .Pointer)
+    v.ring(s, r, b.act, radius)
+}
+
+priv fn Screen.button_width(v: Screen, label: str) -> i32 { text_width(label, v.px(13)) + 2 * v.px(14) }
+
+priv fn Screen.entry(mut v: Screen, s: State, r: Rect, input: Input, placeholder: str, wrong: bool) {
+    let radius = v.px(6)
+    let act: Act = .Type(input)
+    let focused = s.focused() == .Some(act)
+    let edge = if wrong { INK_BLOOD } else if focused { INK_CYAN } else if v.hot(s, r) { INK_EDGE_HOT } else { INK_EDGE }
+    v.scene.fill(r, radius, INK_BG)
+    v.scene.border(r, radius, v.px(1), edge)
+    let field = s.field(input)
+    let pad = v.px(8)
+    let step = advance(v.px(13))
+    let columns = v.columns(r)
+    let first = field.first(columns)
+    let last = std.num.min(field.text.len(), first + columns)
+    let (top, tall) = (r.y + v.px(6), r.h - 2 * v.px(6))
+    if field.text.is_empty() {
+        v.write(r.x + pad, r.y, r.w - 2 * pad, r.h, placeholder, 13, .Regular, INK_FAINT)
+    } else {
+        if focused && field.caret == .All {
+            v.scene.fill(Rect { x: r.x + pad, y: top, w: (last - first).to_i32() * step, h: tall }, 0, INK_SELECT)
+        }
+        v.write(r.x + pad, r.y, r.w - 2 * pad, r.h, field.text[first..last].clone(), 13, .Regular, INK_TEXT)
+    }
+    if focused && field.caret is .At(at) {
+        let column = std.num.min(at, field.text.len()) - first
+        v.scene.fill(Rect { x: r.x + pad + column.to_i32() * step, y: top, w: v.px(1), h: tall }, 0, INK_CYAN)
+    }
+    v.answers(r, act, .Text)
+    v.ring(s, r, act, radius)
+}
+
+priv fn Screen.switch(mut v: Screen, s: State, r: Rect, on: bool, act: Act, dead: bool) {
+    let radius = r.h / 2
+    let knob = r.h - 2 * v.px(3)
+    let x = if on { r.x + r.w - v.px(3) - knob } else { r.x + v.px(3) }
+    let hot = !dead && v.hot(s, r)
+    if on {
+        v.scene.fill(r, radius, if dead { INK_EDGE_HOT } else if hot { INK_CYAN_HOT } else { INK_CYAN })
+    } else {
+        v.scene.fill(r, radius, if hot { INK_EDGE_HOT } else { INK_EDGE })
+    }
+    let paint = if on { INK_BG } else if dead { INK_FAINT } else { INK_DIM }
+    v.scene.fill(Rect { x, y: r.y + v.px(3), w: knob, h: knob }, knob / 2, paint)
+    if dead { return }
+    v.answers(r, act, .Pointer)
+    v.ring(s, r, act, radius)
+}
+
+priv enum Row {
+    Title { text: str, aside: str }
+    Text { text: str, color: u32 }
+    Code(u32)
+    Entry { input: Input, placeholder: str, then: Option<Control> }
+    Edges
+    Buttons(Vec<Control>)
+    Setting(Setting)
+    Advanced
+    Footer(str)
+}
+
+priv fn say_row(text: str, color: u32) -> Row { .Text { text: text.clone(), color } }
+
+priv fn sentence(text: str) -> str {
+    if text.is_empty() || text.byte(0) >= 0x80 { return text.clone() }
+    let first = text.split(" ")[0].clone()
+    if first.contains(".") || first.contains("/") { return text.clone() }
+    let head = text[0..1].clone()
+    let rest = text[1..text.len()].clone()
+    let out = std.text.ascii_upper_str(head)
+    out.push(rest)
+    out
+}
+
+priv fn Setting.label(x: Setting) -> str {
+    match x {
+        .Release => "Release keys",
+        .Login => "Start at login",
+        .Crossings => "Log crossings",
+        .Port => "Port",
+        .Dscp => "Priority (DSCP)",
+        .Resend => "Resend after",
+        .Return => "Return after",
+        .Offline => "Offline after",
+        .Spin => "Spin",
+        .Stats => "Log round trips",
+    }
+}
+
+priv fn Setting.hint(x: Setting) -> str {
+    match x {
+        .Release => "Brings the cursor back",
+        .Login => "Share when you log in",
+        .Crossings => "A line each time the cursor crosses",
+        .Port => "UDP, 1 to 65535. Same on both",
+        .Dscp => "0 to 63. 46 asks for low delay",
+        .Resend => "ms with no answer, 1 to 50",
+        .Return => "ms of silence, 250 to 10000",
+        .Offline => "ms of silence, 2000 to 60000",
+        .Spin => "Lower latency, one busy core",
+        .Stats => "Round-trip times in the log",
+    }
+}
+
+priv fn Screen.control_width(v: Screen, x: Setting, inner: i32) -> i32 {
+    if x.is_toggle() { return v.px(38) }
+    if x == .Release { std.num.min(v.px(196), inner * 55 / 100) } else { v.px(80) }
+}
+
+priv fn hint(s: State, x: Setting) -> str {
+    if x == .Login && s.desk.settings.service && s.sharing is .Some(st) && st.service { return "On. Turning it off also stops sharing" }
+    x.hint()
+}
+
+priv fn noted(s: State, act: Act) -> Option<str> {
+    if s.note is .Some(n) && n.at == act { .Some(n.why.clone()) } else { .None }
+}
+
+priv fn setting_act(x: Setting) -> Act { if x.is_toggle() { .Toggle(x) } else { .Type(.Value(x)) } }
+
+priv fn Screen.line(v: Screen) -> i32 { line_height(v.px(13)) }
+
+priv fn Screen.fitting(v: Screen, width: i32) -> u64 { std.num.max(width / advance(v.px(13)), 1).to_u64() }
+
+priv fn Screen.height(v: Screen, s: State, row: Row, inner: i32) -> i32 {
+    match row {
+        .Title { .. } => v.px(20),
+        .Text { text, .. } => wrapped(text, v.fitting(inner)).len().to_i32() * v.line(),
+        .Code(_) => v.px(52),
+        .Entry { .. } => v.px(30),
+        .Edges => v.px(30),
+        .Buttons(_) => v.px(30),
+        .Setting(x) => {
+            let text = inner - v.control_width(x, inner) - v.px(12)
+            let lines = 1 + wrapped(hint(s, x), v.fitting(text)).len().to_i32()
+            let note = if noted(s, setting_act(x)) is .Some(why) { wrapped(why, v.fitting(inner)).len().to_i32() * v.line() + v.px(4) } else { 0 }
+            std.num.max(lines * v.line(), v.px(30)) + note
+        },
+        .Advanced => v.px(24),
+        .Footer(_) => v.line(),
+    }
+}
+
+priv fn Screen.paragraph(mut v: Screen, x: i32, y: i32, width: i32, text: str, color: u32) -> i32 {
+    let at = y
+    for line in wrapped(text, v.fitting(width)) {
+        v.write(x, at, width, v.line(), line, 13, .Regular, color)
+        at += v.line()
+    }
+    at
+}
+
+priv fn edge_title(e: hyprvein.Edge) -> str {
+    match e {
+        .Left => "Left",
+        .Right => "Right",
+        .Top => "Top",
+        .Bottom => "Bottom",
+    }
+}
+
+priv fn Screen.row(mut v: Screen, s: State, row: Row, r: Rect) {
+    let gap = v.px(8)
+    match row {
+        .Title { text, aside } => {
+            let right = text_width(aside, v.px(13))
+            v.write(r.x, r.y, r.w - right - gap, r.h, text, 13, .SemiBold, INK_TEXT)
+            v.write(r.x + r.w - right, r.y, right, r.h, aside, 13, .Regular, INK_FAINT)
+        },
+        .Text { text, color } => { let _ = v.paragraph(r.x, r.y, r.w, text, color) },
+        .Code(code) => v.centred(r, hyprvein.pairing.show(code), 40, .SemiBold, INK_TEXT),
+        .Entry { input, placeholder, then } => {
+            let button = if then is .Some(b) { v.button_width(b.label) } else { 0 }
+            let room = if button == 0 { r.w } else { r.w - button - gap }
+            let width = std.num.min(room, v.px(220))
+            v.entry(s, Rect { x: r.x, y: r.y, w: width, h: r.h }, input, placeholder, noted(s, .Add).is_some() && input == .Address)
+            if then is .Some(b) { v.button(s, Rect { x: r.x + width + gap, y: r.y, w: button, h: r.h }, b) }
+        },
+        .Edges => {
+            let each = (r.w - 3 * v.px(6)) / 4
+            let edges: [hyprvein.Edge; 4] = [.Left, .Right, .Top, .Bottom]
+            for i in 0u64..4 {
+                let edge = edges[i]
+                let taken = s.side(edge).address.is_some()
+                let style: Style = if edge == s.selected { .Chosen } else if taken { .Dead } else { .Plain }
+                let at = Rect { x: r.x + i.to_i32() * (each + v.px(6)), y: r.y, w: each, h: r.h }
+                v.button(s, at, Control { label: edge_title(edge), act: .Move(edge), style })
+            }
+        },
+        .Buttons(buttons) => {
+            let x = r.x
+            for b in buttons {
+                let width = std.num.min(v.button_width(b.label), r.x + r.w - x)
+                v.button(s, Rect { x, y: r.y, w: width, h: r.h }, b)
+                x += width + gap
+            }
+        },
+        .Setting(x) => v.setting(s, x, r),
+        .Advanced => {
+            let label = if s.advanced { "↓ Advanced" } else { "→ Advanced" }
+            let at = Rect { x: r.x, y: r.y, w: v.button_width(label) - v.px(14), h: r.h }
+            let color = if v.hot(s, at) { INK_TEXT } else { INK_DIM }
+            v.write(at.x, at.y, at.w, at.h, label, 13, .SemiBold, color)
+            v.answers(at, .Advanced, .Pointer)
+            v.ring(s, at, .Advanced, v.px(6))
+        },
+        .Footer(text) => v.write(r.x, r.y, r.w, r.h, text, 13, .Regular, INK_FAINT),
+    }
+}
+
+priv fn Screen.setting(mut v: Screen, s: State, x: Setting, r: Rect) {
+    let width = v.control_width(x, r.w)
+    let text = r.w - width - v.px(12)
+    let tall = v.px(30)
+    let lines = wrapped(hint(s, x), v.fitting(text))
+    let block = (1 + lines.len().to_i32()) * v.line()
+    let top = r.y + std.num.max(tall - block, 0) / 2
+    v.write(r.x, top, text, v.line(), x.label(), 13, .Regular, INK_TEXT)
+    let below = top + v.line()
+    for line in lines {
+        v.write(r.x, below, text, v.line(), line, 13, .Regular, INK_FAINT)
+        below += v.line()
+    }
+    let dead = s.desk.broken.is_some()
+    let at = r.x + r.w - width
+    let middle = r.y + std.num.max(block - tall, 0) / 2
+    let why = noted(s, setting_act(x))
+    if x.is_toggle() {
+        let on = x.value(s.desk.settings) == "true"
+        v.switch(s, Rect { x: at, y: middle + v.px(5), w: width, h: v.px(20) }, on, .Toggle(x), dead)
+    } else if dead {
+        v.write(at + v.px(8), middle, width - v.px(8), tall, x.value(s.desk.settings), 13, .Regular, INK_FAINT)
+    } else {
+        v.entry(s, Rect { x: at, y: middle, w: width, h: tall }, .Value(x), "", why.is_some())
+    }
+    if why is .Some(words) {
+        let _ = v.paragraph(r.x, r.y + std.num.max(block, tall) + v.px(4), r.w, sentence(words), INK_BLOOD_TEXT)
+    }
+}
+
+priv fn Screen.panel(mut v: Screen, s: State, x: i32, y: i32, width: i32, edge: u32, rows: Vec<Row>) -> i32 {
+    let pad = v.px(16)
+    let gap = v.px(10)
+    let inner = width - 2 * pad
+    let heights = rows.map { row => v.height(s, row, inner) }
+    let tall = 2 * pad - gap
+    for h in heights { tall += h + gap }
+    v.tile(Rect { x, y, w: width, h: tall }, edge)
+    let at = y + pad
+    for i in 0..rows.len() {
+        v.row(s, rows[i], Rect { x: x + pad, y: at, w: inner, h: heights[i] })
+        at += heights[i] + gap
+    }
+    tall
+}
+
+priv fn phase_word(s: State, side: Side) -> (str, u32) {
+    if side.live is .Some(p) {
+        return match p.phase {
+            .Waiting => ("Waiting", INK_DIM),
+            .Connected => ("Connected", INK_CYAN),
+            .Away => ("Cursor there", INK_BLOOD_TEXT),
+            .Here => ("Cursor here", INK_BLOOD_TEXT),
+        }
+    }
+    if side.address is .Some(ip) && !s.paired(ip) { return ("Not paired", INK_DIM) }
+    ("Off", INK_FAINT)
+}
+
+priv fn latency(side: Side) -> str {
+    let .Some(p) = side.live else { return "" }
+    if p.rtt_us == 0 { return "" }
+    let tenths = std.num.max((p.rtt_us + 50) / 100, 1)
+    "${tenths / 10}.${tenths % 10} ms"
+}
+
+priv fn across(side: Side) -> bool {
+    if side.live is .Some(p) { p.phase is .Away | .Here } else { false }
+}
+
+priv fn Screen.slot(mut v: Screen, s: State, r: Rect, edge: hyprvein.Edge) {
+    let side = s.side(edge)
+    let radius = v.px(8)
+    let act: Act = .Slot(edge)
+    let selected = s.selected == edge
+    let hot = v.hot(s, r)
+    v.scene.fill(r, radius, if hot { INK_LIFT } else { INK_PANEL })
+    if across(side) {
+        v.scene.border(r, radius, v.px(2), INK_BLOOD)
+    } else if selected {
+        v.scene.gradient_border(r, radius, v.px(2), INK_CYAN, INK_BLOOD)
+    } else {
+        v.scene.border(r, radius, v.px(1), if hot { INK_EDGE_HOT } else { INK_EDGE })
+    }
+    let pad = v.px(6)
+    let inner = Rect { x: r.x + pad, y: r.y, w: r.w - 2 * pad, h: r.h }
+    if side.address is .Some(ip) {
+        let (word, color) = phase_word(s, side)
+        let time = latency(side)
+        let count: i32 = if time.is_empty() { 2 } else { 3 }
+        let y = r.y + (r.h - count * v.line()) / 2
+        let main = if across(side) { INK_BLOOD_TEXT } else { INK_TEXT }
+        v.centred(Rect { y, h: v.line(), ..inner }, tail_of(ip.text(), v.fitting(inner.w)), 13, .Regular, main)
+        v.centred(Rect { y: y + v.line(), h: v.line(), ..inner }, word, 13, .Regular, color)
+        if !time.is_empty() { v.centred(Rect { y: y + 2 * v.line(), h: v.line(), ..inner }, time, 13, .Regular, INK_FAINT) }
+    } else {
+        v.centred(inner, "+", 24, .Regular, if selected || hot { INK_DIM } else { INK_FAINT })
+    }
+    v.answers(r, act, .Pointer)
+    v.ring(s, r, act, radius)
+}
+
+priv fn Screen.desk(mut v: Screen, s: State, x: i32, y: i32, width: i32) -> i32 {
+    let gap = v.px(12)
+    let middle = std.num.clamp(width * 24 / 100, v.px(72), v.px(150))
+    let side = std.num.max(std.num.min((width - middle - 2 * gap) / 2, v.px(200)), v.px(40))
+    let tall = v.px(76)
+    let left = x + (width - (2 * side + middle + 2 * gap)) / 2
+    let centre = left + side + gap
+    let over = centre + (middle - side) / 2
+    let row = y + tall + gap
+    v.slot(s, Rect { x: over, y, w: side, h: tall }, .Top)
+    v.slot(s, Rect { x: left, y: row, w: side, h: tall }, .Left)
+    let here = Rect { x: centre, y: row, w: middle, h: tall }
+    v.tile(here, INK_EDGE)
+    let columns = v.fitting(middle - v.px(16))
+    let words = wrapped(if columns < 8 { "Here" } else { "This computer" }, columns)
+    let at = here.y + (here.h - words.len().to_i32() * v.line()) / 2
+    for word in words {
+        v.centred(Rect { x: here.x, y: at, w: here.w, h: v.line() }, word, 13, .Regular, INK_DIM)
+        at += v.line()
+    }
+    v.slot(s, Rect { x: centre + middle + gap, y: row, w: side, h: tall }, .Right)
+    v.slot(s, Rect { x: over, y: row + tall + gap, w: side, h: tall }, .Bottom)
+    3 * tall + 2 * gap
+}
+
+priv fn opposite(e: hyprvein.Edge) -> str {
+    match e {
+        .Left => "right",
+        .Right => "left",
+        .Top => "bottom",
+        .Bottom => "top",
+    }
+}
+
+priv fn own_address(s: State, ip: std.sys.Ipv4Addr) -> Option<str> {
+    if s.own is .Some(own) && own.peer == ip { .Some(own.address.clone()) } else { .None }
+}
+
+priv fn pairing_rows(s: State, ip: std.sys.Ipv4Addr, stage: Stage) -> Vec<Row> {
+    let them = ip.text()
+    let rows: Vec<Row> = [.Title { text: "Pairing with $them", aside: "" }]
+    let hint = ""
+    if own_address(s, ip) is .Some(own) {
+        hint = "On the other computer, add $own at its ${opposite(s.selected)} edge."
+    }
+    match stage {
+        .Stopping => {
+            rows.push(say_row("Stopping sharing first…", INK_DIM))
+            rows.push(.Buttons([Control { label: "Cancel", act: .CancelPair }]))
+        },
+        .Waiting => {
+            if !hint.is_empty() { rows.push(say_row(hint, INK_TEXT)) }
+            rows.push(say_row("Waiting for $them to pair too…", INK_DIM))
+            rows.push(.Buttons([Control { label: "Cancel", act: .CancelPair }]))
+        },
+        .Code { code, typed } => {
+            rows.push(say_row("This computer's code", INK_DIM))
+            rows.push(.Code(code))
+            rows.push(say_row("Type the code that $them shows", INK_TEXT))
+            let style: Style = if typed.text.len() == 6 { .Solid } else { .Dead }
+            rows.push(.Entry { input: .Code, placeholder: "its code", then: .Some(Control { label: "Pair", act: .SavePair, style }) })
+            rows.push(.Buttons([Control { label: "Cancel", act: .CancelPair }]))
+        },
+    }
+    rows
+}
+
+priv fn side_rows(s: State) -> Vec<Row> {
+    let side = s.side(s.selected)
+    let edge = "${edge_title(s.selected)} edge"
+    let broken = s.desk.broken.is_some()
+    let rows: Vec<Row> = []
+    let .Some(ip) = side.address else {
+        rows.push(.Title { text: edge.clone(), aside: "" })
+        if broken {
+            rows.push(say_row("No computer here.", INK_DIM))
+            return rows
+        }
+        rows.push(say_row("The other computer's IP address", INK_DIM))
+        let style: Style = if s.address.text.is_empty() { .Plain } else { .Solid }
+        rows.push(.Entry { input: .Address, placeholder: "192.168.1.20", then: .Some(Control { label: "Add", act: .Add, style }) })
+        return rows
+    }
+    rows.push(.Title { text: ip.text(), aside: edge.clone() })
+    let (word, color) = phase_word(s, side)
+    let time = latency(side)
+    rows.push(say_row(if time.is_empty() { word.clone() } else { "$word · $time" }, color))
+    if side.saved.is_none() {
+        rows.push(say_row("Not in the config file.", INK_DIM))
+        if !broken { rows.push(.Buttons([Control { label: "Add to the file", act: .Add }])) }
+        return rows
+    }
+    let heard = if side.live is .Some(p) { p.phase != .Waiting } else { false }
+    match s.pair {
+        .Done(done) if done == ip && !heard => rows.push(say_row("Paired.", INK_CYAN)),
+        .Failed { ip: failed, why } if failed == ip => rows.push(say_row(sentence(why), INK_BLOOD_TEXT)),
+        _ => (),
+    }
+    if !heard && own_address(s, ip) is .Some(own) {
+        rows.push(say_row("On the other computer, add $own at its ${opposite(s.selected)} edge.", INK_DIM))
+    }
+    if broken { return rows }
+    rows.push(.Edges)
+    let label = if s.paired(ip) { "Pair again" } else { "Pair" }
+    let busy = s.run is .Starting { .. } | .Stopping
+    let style: Style = if busy { .Dead } else if s.paired(ip) { .Plain } else { .Solid }
+    rows.push(.Buttons([
+        Control { label, act: .Pair, style }
+        Control { label: "Remove", act: .Remove, style: .Danger }
+    ]))
+    rows
+}
+
+priv fn inspector_rows(s: State) -> Vec<Row> {
+    if s.pair is .Active { ip, stage, .. } { return pairing_rows(s, ip, stage) }
+    let rows = side_rows(s)
+    if s.note is .Some(n) && !(n.at is .Toggle(_) | .Type(.Value(_))) { rows.push(say_row(sentence(n.why), INK_BLOOD_TEXT)) }
+    rows
+}
+
+priv fn settings_rows(s: State) -> Vec<Row> {
+    let rows: Vec<Row> = [.Title { text: "Settings", aside: "" }]
+    let basic: [Setting; 3] = [.Release, .Login, .Crossings]
+    for x in basic { rows.push(.Setting(x)) }
+    rows.push(.Advanced)
+    if s.advanced {
+        let more: [Setting; 7] = [.Port, .Dscp, .Resend, .Return, .Offline, .Spin, .Stats]
+        for x in more { rows.push(.Setting(x)) }
+    }
+    rows.push(.Footer(s.desk.path.clone()))
+    rows
+}
+
+priv fn headline(s: State) -> (str, u32) {
+    if s.pair is .Active { ip, .. } { return ("Pairing with ${ip.text()}", INK_DIM) }
+    if s.run is .Starting { .. } { return ("Starting…", INK_DIM) }
+    if s.run == .Stopping { return ("Stopping…", INK_DIM) }
+    let .Some(st) = s.sharing else {
+        if s.desk.settings.peers.is_empty() && s.desk.broken.is_none() { return ("Off. Add a computer.", INK_DIM) }
+        return ("Off", INK_DIM)
+    }
+    for p in st.peers {
+        if p.phase == .Away { return ("Cursor on ${p.address}", INK_BLOOD_TEXT) }
+        if p.phase == .Here { return ("Cursor from ${p.address}", INK_BLOOD_TEXT) }
+    }
+    if st.peers.is_empty() { return ("Sharing", INK_CYAN) }
+    let up = st.peers.filter { p => p.phase == .Connected }
+    let named = if up.is_empty() { st.peers.clone() } else { up.clone() }
+    let who = if named.len() == 1 { named[0].address.clone() } else { "${named.len()} computers" }
+    if up.is_empty() { ("Waiting for $who", INK_DIM) } else { ("Sharing with $who", INK_CYAN) }
+}
+
+priv fn power(s: State) -> Control {
+    if s.run == .Stopping { return Control { label: "Stopping…", act: .Power, style: .Dead } }
+    if s.run is .Starting { .. } { return Control { label: "Starting…", act: .Power, style: .Dead } }
+    if s.sharing.is_some() { return Control { label: "Stop", act: .Power, style: if s.pairing() { .Dead } else { .Danger } } }
+    let ready = !s.pairing() && s.desk.broken.is_none() && !s.desk.settings.peers.is_empty()
+    Control { label: "Start", act: .Power, style: if ready { .Solid } else { .Dead } }
+}
+
+priv fn Screen.header(mut v: Screen, s: State, r: Rect) {
+    v.tile(r, INK_EDGE)
+    let size = v.px(28)
+    v.scene.drop(r.x + v.px(12), r.y + (r.h - size) / 2, size, INK_CYAN, INK_BLOOD)
+    let x = r.x + v.px(48)
+    let button = Rect { x: r.x + r.w - v.px(12) - v.px(104), y: r.y + (r.h - v.px(32)) / 2, w: v.px(104), h: v.px(32) }
+    let width = button.x - x - v.px(8)
+    let (name, said) = (v.px(20), v.line())
+    let top = r.y + (r.h - name - said) / 2
+    v.write(x, top, width, name, "hyprvein", 16, .SemiBold, INK_TEXT)
+    let (status, color) = headline(s)
+    v.write(x, top + name, width, said, status, 13, .Regular, color)
+    v.button(s, button, power(s))
+}
+
+priv fn Screen.notices(mut v: Screen, s: State, x: i32, y: i32, width: i32) -> i32 {
+    let at = y
+    if s.desk.broken is .Some(why) {
+        let rows: Vec<Row> = [say_row(sentence(why), INK_BLOOD_TEXT), say_row("Nothing is changed until the file is fixed.", INK_DIM)]
+        at += v.panel(s, x, at, width, INK_BLOOD, rows) + v.px(12)
+    }
+    if s.desk.keys_wrong is .Some(why) {
+        let rows: Vec<Row> = [say_row(sentence(why), INK_BLOOD_TEXT)]
+        at += v.panel(s, x, at, width, INK_BLOOD, rows) + v.px(12)
+    }
+    if s.run is .Failed(why) {
+        let rows: Vec<Row> = [say_row(sentence(why), INK_BLOOD_TEXT)]
+        at += v.panel(s, x, at, width, INK_BLOOD, rows) + v.px(12)
+    }
+    at
+}
+
+priv fn draw(s: State, width: i32, height: i32, mut v: Screen, scroll: i32) {
+    v.scene.reset(width, height, INK_BG)
+    v.hits.clear()
+    let gap = v.px(12)
+    let wide = std.num.max(std.num.min(width - 2 * gap, v.px(MAX_WIDTH)), 0)
+    let x = (width - wide) / 2
+    let head = Rect { x, y: gap, w: wide, h: v.px(56) }
+    let top = head.y + head.h + gap
+    v.body = Rect { x: 0, y: top, w: width, h: std.num.max(height - top, 0) }
+    v.scrolls = false
+    v.header(s, head)
+    v.pinned = v.hits.len()
+    v.scrolls = true
+    v.scene.push_clip(v.body)
+    let start = top - scroll
+    let y = v.notices(s, x, start, wide)
+    let bottom = if wide >= v.px(TWO_COLUMNS) {
+        let left = (wide - gap) * 54 / 100
+        let right = x + left + gap
+        let under = y + v.desk(s, x, y, left) + gap
+        let first = under + v.panel(s, x, under, left, INK_EDGE, inspector_rows(s))
+        let second = y + v.panel(s, right, y, wide - left - gap, INK_EDGE, settings_rows(s))
+        std.num.max(first, second)
+    } else {
+        let under = y + v.desk(s, x, y, wide) + gap
+        let next = under + v.panel(s, x, under, wide, INK_EDGE, inspector_rows(s)) + gap
+        next + v.panel(s, x, next, wide, INK_EDGE, settings_rows(s))
+    }
+    v.scene.pop_clip()
+    v.max_scroll = std.num.max(bottom + gap - start - v.body.h, 0)
+    if v.max_scroll > 0 && v.body.h > 0 {
+        let size = std.num.max(v.body.h * v.body.h / (v.body.h + v.max_scroll), v.px(24))
+        let at = top + (v.body.h - size) * std.num.clamp(scroll, 0, v.max_scroll) / v.max_scroll
+        v.scene.fill(Rect { x: width - v.px(7), y: at, w: v.px(3), h: size - gap }, v.px(1), INK_EDGE_HOT)
+    }
+}
+
+pub fn view(s: State, width: i32, height: i32, scale120: u32, mut v: Screen) {
+    v.scale120 = scale120
+    draw(s, width, height, mut v, std.num.max(s.scroll, 0))
+    if s.scroll > v.max_scroll { draw(s, width, height, mut v, v.max_scroll) }
+}
