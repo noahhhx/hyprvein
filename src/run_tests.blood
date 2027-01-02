@@ -57,7 +57,7 @@ test "sharing makes the state directory private, and refuses one others can chan
     }
 }
 
-priv fn link(edge: Edge, peer: str) -> Link { Link { edge, peer: peer.clone(), chan: Channel.new([1; 32], key_b()) } }
+priv fn link(edge: Edge, peer: str) -> Link { Link { edge, peer: peer.clone(), address: ip(peer), chan: Channel.new([1; 32], key_b()) } }
 
 priv fn idle_with(move links: Vec<Link>) -> Node {
     Node {
@@ -572,5 +572,126 @@ test "a computer not heard from gets a new socket each greeting, and one that is
         tick(mut m)?
         assert m.links[0].udp != native.Udp.none() && m.s.sockets() == 1
         m.s.close()
+    }
+}
+
+priv fn shown(d: str) -> Vec<(status.Phase, u32)> needs { std.os.Libc } {
+    let out: Vec<(status.Phase, u32)> = []
+    if status.current(.Some(d.clone())) is .Some(s) {
+        for p in s.peers { out.push((p.phase, p.rtt_us)) }
+    }
+    out
+}
+
+test "the status file follows each link through waiting, connected, here and away, until sharing quits" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+            advance_us(10_000_000)
+            let n = live(config.Settings {})
+            n.publisher = status.Publisher.open(.Some(d.clone()))
+            n.links[1].heard = 0
+            tick(mut n)?
+            let both = status.current(.Some(d.clone()))
+            let left = status.PeerStatus { address: "10.0.0.2", edge: .Left, phase: .Connected, rtt_us: 0 }
+            let right = status.PeerStatus { address: "10.0.0.3", edge: .Right, phase: .Waiting, rtt_us: 0 }
+            assert both == .Some(status.Status { pid: std.os.current_pid(), service: false, peers: [left, right] })
+            n.links[0].rx.start(5)
+            n.mouse = .Here(0)
+            n.links[0].fed = native.now_us()
+            tick(mut n)?
+            assert shown(d) == [(.Here, 0), (.Waiting, 0)]
+            n.links[0].rx.stop(mut n.ops)
+            n.links[1].heard = native.now_us()
+            n.captured = true
+            n.tx.start(5, 0)
+            n.mouse = .Away(1)
+            n.since = native.now_us()
+            tick(mut n)?
+            assert shown(d) == [(.Connected, 0), (.Away, 0)]
+            quit(mut n)?
+            assert status.current(.Some(d.clone())).is_none()
+        }
+    }
+}
+
+priv fn round_trip(mut n: Node, rtt: u64) needs { native.Os, std.sys.Clock, std.sys.Clock.TestControl, std.sys.Env, std.sys.Stdio, std.sys.Random } fails { Failed } {
+    advance_us(BEAT_US)
+    tick(mut n)?
+    advance_us(rtt)
+    let ack = packet(wire.Head { kind: wire.ACK, epoch: n.tx.epoch, seq: n.tx.seq })
+    on_packet(mut n, 0, ack.view_of())?
+    tick(mut n)?
+}
+
+test "during a crossing the latency in the status file changes at most once a second" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+            advance_us(10_000_000)
+            let n = crossing(config.Settings {}, native.now_us())
+            n.publisher = status.Publisher.open(.Some(d.clone()))
+            round_trip(mut n, 700)?
+            assert shown(d) == [(.Away, 700)]
+            for _ in 0..4 {
+                round_trip(mut n, 900)?
+                assert shown(d) == [(.Away, 700)]
+            }
+            for _ in 0..6 { round_trip(mut n, 900)? }
+            assert shown(d) == [(.Away, 900)]
+            round_trip(mut n, 1100)?
+            assert shown(d) == [(.Away, 900)]
+            n.mouse = .Home
+            tick(mut n)?
+            assert shown(d) == [(.Connected, 1100)]
+            n.publisher.close()
+        }
+    }
+}
+
+test "a status that could not be written is written on a later tick" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let (full, d) = (t.join("full")?, t.join("hyprvein")?)
+        std.sys.Fs.make_dir_all(full)?
+        std.sys.Fs.symlink("/dev/full", std.path.join(full, "status"))?
+        provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+            advance_us(10_000_000)
+            let n = idle()
+            n.publisher = status.Publisher.open(.Some(full.clone()))
+            tell_status(mut n)
+            n.publisher.close()
+            n.publisher = status.Publisher.open(.Some(d.clone()))
+            tell_status(mut n)
+            assert shown(d).is_empty()
+            advance_us(SHOW_RTT_US)
+            tell_status(mut n)
+            assert shown(d) == [(.Waiting, 0)]
+            n.publisher.close()
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn tell_again(mut n: Node) needs { native.Os, std.sys.Clock } { tell_status(mut n) }
+
+test "a tick with nothing new for the status file allocates nothing" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let d = t.join("hyprvein")?
+        provide { native.Os, std.sys.Clock.Test, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Stdio.Null } {
+            advance_us(10_000_000)
+            let n = live(config.Settings {})
+            n.publisher = status.Publisher.open(.Some(d.clone()))
+            tell_status(mut n)
+            tell_again(mut n)
+            n.publisher.close()
+        }
     }
 }

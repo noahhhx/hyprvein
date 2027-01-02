@@ -1,0 +1,279 @@
+/// What the sharing process says about itself, in `$XDG_RUNTIME_DIR/hyprvein/status`. It holds a
+/// lock on the file while it lives, and the GUI watches the file.
+namespace hyprvein.status
+
+@derive(Copy, Eq)
+pub enum Phase {
+    Waiting
+    Connected
+    /// Away: our cursor is there. Here: theirs is on our screen.
+    Away
+    Here
+}
+
+@derive(Eq)
+pub struct PeerStatus {
+    address: str
+    edge: hyprvein.Edge
+    phase: Phase
+    /// 0: not measured.
+    rtt_us: u32
+}
+
+@derive(Eq)
+pub struct Status {
+    pid: u32
+    service: bool
+    peers: Vec<PeerStatus>
+}
+
+pub extern service Inotify {
+    fn init(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    fn add_watch(fd: i32, @ptr path: [u8], mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
+}
+
+priv const FILE: str = "status"
+priv const O_RDONLY: i32 = 0
+priv const O_RDWR: i32 = 2
+priv const O_CREAT: i32 = 0o100
+priv const O_CLOEXEC: i32 = 0o2000000
+priv const IN_NONBLOCK: i32 = 0o4000
+priv const IN_CLOEXEC: i32 = 0o2000000
+priv const IN_MODIFY: u32 = 0x2
+priv const IN_CLOSE_WRITE: u32 = 0x8
+priv const LOCK_TRIES: u32 = 20
+priv const FREE_TRIES: u32 = 1000
+
+pub fn dir(runtime: Option<str>) -> Option<str> {
+    let .Some(r) = runtime else { return .None }
+    if !r.starts_with("/") { return .None }
+    .Some(std.path.join(r, "hyprvein"))
+}
+
+pub fn here() -> Option<str> needs { std.sys.Env } { dir(std.sys.Env.var("XDG_RUNTIME_DIR")) }
+
+priv fn make(d: str) needs { std.sys.Fs } {
+    let _ = try std.sys.Fs.create_dir_mode(d, 0o700)
+}
+
+priv fn pause() needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+
+priv fn Phase.word(p: Phase) -> str {
+    match p {
+        .Waiting => "waiting",
+        .Connected => "connected",
+        .Away => "away",
+        .Here => "here",
+    }
+}
+
+priv fn phase_of(word: str) -> Option<Phase> {
+    match word {
+        "waiting" => .Some(.Waiting),
+        "connected" => .Some(.Connected),
+        "away" => .Some(.Away),
+        "here" => .Some(.Here),
+        _ => .None,
+    }
+}
+
+priv fn body(s: Status) -> str {
+    let out = "pid ${s.pid}\nservice ${s.service}\n"
+    for p in s.peers { out.push("peer ${p.address} ${p.edge.name()} ${p.phase.word()} ${p.rtt_us}\n") }
+    out
+}
+
+priv fn number(word: str) -> Option<u32> {
+    let .Some(n) = (try std.num.parse_u64(word)).ok() else { return .None }
+    if n > std.u32.MAX.to_u64() { return .None }
+    .Some(n.to_u32())
+}
+
+priv fn peer(words: Vec<str>) -> Option<PeerStatus> {
+    if words.len() != 4 { return .None }
+    let .Some(edge) = (try hyprvein.Edge.parse(words[1])).ok() else { return .None }
+    let .Some(phase) = phase_of(words[2]) else { return .None }
+    let .Some(rtt_us) = number(words[3]) else { return .None }
+    .Some(PeerStatus { address: words[0].clone(), edge, phase, rtt_us })
+}
+
+/// A read can race a write, so it is whole only if `end` repeats the number after `status`.
+priv fn parse(text: str) -> Option<Status> {
+    let lines = text.lines()
+    if lines.is_empty() || !lines[0].starts_with("status ") { return .None }
+    let end = lines[0].replace("status ", "end ")
+    let s = Status { pid: 0, service: false, peers: [] }
+    for i in 1..lines.len() {
+        if lines[i] == end { return if s.pid == 0 { .None } else { .Some(s) } }
+        let words = lines[i].split(" ")
+        if words.len() < 2 { return .None }
+        let rest = words.slice(1, words.len())
+        match words[0] {
+            "pid" => {
+                // `kill` takes 0 and negative numbers to mean a whole group.
+                let .Some(pid) = number(rest[0]) else { return .None }
+                if pid == 0 || pid > std.i32.MAX.to_u32() { return .None }
+                s.pid = pid
+            },
+            "service" => s.service = rest[0] == "true",
+            "peer" => {
+                let .Some(p) = peer(rest) else { return .None }
+                s.peers.push(p)
+            },
+            _ => return .None,
+        }
+    }
+    .None
+}
+
+pub struct Publisher {
+    priv fd: i32 = -1
+    priv seq: u64 = 0
+    priv said: str = ""
+    priv len: u64 = 0
+}
+
+pub fn Publisher.none() -> Publisher { Publisher {} }
+
+pub fn Publisher.open(at: Option<str>) -> Publisher needs { std.os.Libc, std.sys.Fs, std.sys.Clock } {
+    let .Some(d) = at else { return Publisher.none() }
+    make(d)
+    let raw = std.os.Libc.open(std.path.join(d, FILE), O_RDWR | O_CREAT | O_CLOEXEC, 0o600) catch {
+        std.os.Errno { .. } => return Publisher.none()
+    }
+    let fd = std.os.from_raw(raw)
+    // A watcher's look holds the lock for an instant, so one refusal says nothing.
+    let locked = false
+    for _ in 0..LOCK_TRIES {
+        locked = (try std.os.flock(fd, .ExclusiveNonBlocking)).is_ok()
+        if locked { break }
+        pause()
+    }
+    if !locked {
+        std.os.close_quiet(move fd)
+        return Publisher.none()
+    }
+    let _ = try std.os.ftruncate(mut fd, 0)
+    Publisher { fd: std.os.into_raw(move fd) }
+}
+
+pub fn Publisher.live(p: Publisher) -> bool { p.fd >= 0 }
+
+pub fn Publisher.publish(mut p: Publisher, s: Status) -> bool needs { std.os.Libc } {
+    if !p.live() { return false }
+    let said = body(s)
+    if said == p.said { return true }
+    p.seq += 1
+    let text = "status ${p.seq}\n${said}end ${p.seq}\n"
+    let fd = std.os.from_raw(p.fd)
+    let wrote = (try fd.pwrite(text, 0)).is_ok()
+    if wrote {
+        if text.len() < p.len { let _ = try std.os.ftruncate(mut fd, text.len()) }
+        p.len = text.len()
+        p.said = said
+    }
+    let _ = std.os.into_raw(move fd)
+    wrote
+}
+
+pub fn Publisher.close(mut p: Publisher) needs { std.os.Libc } {
+    if !p.live() { return }
+    let fd = std.os.from_raw(p.fd)
+    let _ = try std.os.ftruncate(mut fd, 0)
+    std.os.close_quiet(move fd)
+    p.fd = -1
+}
+
+priv enum Probe {
+    Free
+    Held(Option<Status>)
+}
+
+priv fn probe(path: str) -> Probe needs { std.os.Libc } {
+    let raw = std.os.Libc.open(path, O_RDONLY | O_CLOEXEC, 0) catch { std.os.Errno { .. } => return .Free }
+    let fd = std.os.from_raw(raw)
+    defer std.os.close_quiet(move fd)
+    if (try std.os.flock(fd, .SharedNonBlocking)).is_ok() { return .Free }
+    let buf: [u8; 1024] = [0; 1024]
+    let n = fd.pread(mut buf, 0) catch { std.os.Errno { .. } => return .Held(.None) }
+    .Held(parse(std.text.from_utf8_lossy(buf[0..n])))
+}
+
+pub fn current(at: Option<str>) -> Option<Status> needs { std.os.Libc } {
+    let .Some(d) = at else { return .None }
+    match probe(std.path.join(d, FILE)) {
+        .Free => .None,
+        .Held(s) => s.clone(),
+    }
+}
+
+pub fn free_soon(at: Option<str>) -> bool needs { std.os.Libc, std.sys.Clock } {
+    let .Some(d) = at else { return true }
+    for _ in 0..FREE_TRIES {
+        if probe(std.path.join(d, FILE)) is .Free { return true }
+        pause()
+    }
+    false
+}
+
+pub struct Watcher {
+    priv inotify: i32
+    priv path: str
+    priv last: Option<Status> = .None
+}
+
+pub fn Watcher.open(at: Option<str>) -> Option<Watcher> needs { std.os.Libc, std.sys.Fs, Inotify } {
+    let .Some(d) = at else { return .None }
+    make(d)
+    let inotify = Inotify.init(IN_NONBLOCK | IN_CLOEXEC) catch { std.os.Errno { .. } => return .None }
+    if (try Inotify.add_watch(inotify, "$d\0", IN_MODIFY | IN_CLOSE_WRITE)).is_err() {
+        std.os.close_quiet(std.os.from_raw(inotify))
+        return .None
+    }
+    .Some(Watcher { inotify, path: std.path.join(d, FILE) })
+}
+
+pub fn Watcher.fd(w: Watcher) -> i32 { w.inotify }
+
+priv fn Watcher.drain(w: Watcher) -> bool needs { std.os.Libc } {
+    let buf: [u8; 1024] = [0; 1024]
+    let closed = false
+    while true {
+        let n = std.os.Libc.read(w.inotify, mut buf) catch { std.os.Errno { .. } => return closed }
+        if n <= 0 { return closed }
+        let at: u64 = 0
+        while at + 16 <= n.to_u64() {
+            let mask = std.bytes.load_u32_le(buf, at + 4)
+            let len = std.bytes.load_u32_le(buf, at + 12).to_u64()
+            if mask & IN_CLOSE_WRITE != 0 && len >= 7 && std.bytes.eq(buf[at + 16..at + 23], b"status\0") { closed = true }
+            at += 16 + len
+        }
+    }
+    closed
+}
+
+pub fn Watcher.read(mut w: Watcher) -> Option<Status> needs { std.os.Libc, std.sys.Clock } {
+    // The kernel reports a close an instant before it lets the lock go.
+    let wait = if w.drain() { LOCK_TRIES } else { 0 }
+    for i in 0..=wait {
+        match probe(w.path) {
+            .Free => {
+                w.last = .None
+                break
+            },
+            .Held(found) => {
+                if i < wait {
+                    pause()
+                    continue
+                }
+                if found is .Some(s) { w.last = .Some(s.clone()) }
+            },
+        }
+    }
+    w.last.clone()
+}
+
+pub fn Watcher.close(mut w: Watcher) needs { std.os.Libc } {
+    if w.inotify >= 0 { std.os.close_quiet(std.os.from_raw(w.inotify)) }
+    w.inotify = -1
+}

@@ -8,11 +8,13 @@ priv const QUIET_US: u64 = 50_000
 priv const HELLO_US: u64 = 1_000_000
 /// Datagrams handled per wake, so a flood cannot starve local input and `tick`.
 priv const BURST: u64 = 64
+priv const SHOW_RTT_US: u64 = 1_000_000
 
 pub struct Link {
     /// The edge that leads to it. No other link has the same one.
     edge: Edge
     peer: str
+    address: std.sys.Ipv4Addr
     udp: native.Udp = native.Udp.none()
     /// Everything on the network to or from it goes through this: sealed going out, opened coming in.
     chan: Channel
@@ -27,6 +29,15 @@ pub struct Link {
     fed: u64 = 0
     owe_ack: bool = false
     greeted: u64 = 0
+    rtt_us: u32 = 0
+}
+
+@derive(Copy, Eq)
+priv struct Shown {
+    address: std.sys.Ipv4Addr
+    edge: Edge
+    phase: status.Phase
+    rtt_us: u32
 }
 
 /// Where the mouse is. We have one, so whatever starts a crossing ends the one before it. The
@@ -70,6 +81,11 @@ pub struct Node {
     /// Our Caps Lock and Num Lock when the cursor left.
     locks: u32 = 0
     rtt: Vec<u64> = []
+    publisher: status.Publisher = status.Publisher.none()
+    service: bool = false
+    shown: [Option<Shown>; 4] = [.None; 4]
+    rtt_at: u64 = 0
+    retry_at: u64 = 0
 }
 
 /// Run with `cfg`. The hotkey is the sender's, which is where it is used.
@@ -313,7 +329,11 @@ priv fn on_packet(mut n: Node, i: u64, data: [u8]) needs { native.Os, std.sys.Cl
         on_input(mut n, i, head, data, now)?
     } else if head.kind == wire.ACK {
         if mine {
-            if n.cfg.stats && head.epoch == n.tx.epoch && head.seq == n.tx.seq { n.rtt.push(now - n.sent) }
+            if head.epoch == n.tx.epoch && head.seq == n.tx.seq {
+                let rtt = now - n.sent
+                n.links[i].rtt_us = rtt.to_u32()
+                if n.cfg.stats { n.rtt.push(rtt) }
+            }
             n.tx.on_ack(head)
         }
     } else if head.kind == wire.BYE {
@@ -380,8 +400,7 @@ priv fn armed_edges(n: Node) -> u32 {
 /// it never reaches the peer.
 priv fn reopen(mut n: Node, i: u64, now: u64) needs { native.Os } {
     if online(n, i, now) || n.mouse == .Here(i) || n.mouse == .Away(i) { return }
-    let address = std.sys.Ipv4Addr.parse(n.links[i].peer) ?? std.sys.Ipv4Addr.UNSPECIFIED
-    n.links[i].udp = n.s.renew(n.links[i].udp, address, n.cfg.port, n.cfg.dscp)
+    n.links[i].udp = n.s.renew(n.links[i].udp, n.links[i].address, n.cfg.port, n.cfg.dscp)
 }
 
 priv fn greeting_due(n: Node, i: u64, now: u64) -> bool { now - n.links[i].greeted >= HELLO_US }
@@ -423,6 +442,7 @@ priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
         let want = span_of(n, i).is_some() && online(n, i, now)
         if want != n.links[i].up {
             n.links[i].up = want
+            if !want { n.links[i].rtt_us = 0 }
             say(if want { "connected to ${n.links[i].peer}" } else { "waiting for ${n.links[i].peer}" })?
         }
     }
@@ -436,6 +456,39 @@ priv fn tick(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
         report("input to ack", mut n.rtt)?
         n.rtt.clear()
     }
+    tell_status(mut n)
+}
+
+priv fn phase(n: Node, i: u64) -> status.Phase {
+    match n.mouse {
+        .Away(j) if j == i => .Away,
+        .Here(j) if j == i => .Here,
+        _ => if n.links[i].up { .Connected } else { .Waiting },
+    }
+}
+
+/// Runs on every tick, so it must not allocate while nothing changes.
+priv fn tell_status(mut n: Node) needs { native.Os, std.sys.Clock } {
+    if !n.publisher.live() { return }
+    let now = native.now_us()
+    let shown: [Option<Shown>; 4] = [.None; 4]
+    for i in 0..n.links.len() {
+        let phase = phase(n, i)
+        let rtt_us = n.links[i].rtt_us
+        if phase == .Away && n.shown[i] is .Some(last) && rtt_us != last.rtt_us {
+            if now - n.rtt_at < SHOW_RTT_US { rtt_us = last.rtt_us } else { n.rtt_at = now }
+        }
+        shown[i] = .Some(Shown { address: n.links[i].address, edge: n.links[i].edge, phase, rtt_us })
+    }
+    if shown == n.shown || now < n.retry_at { return }
+    let peers: Vec<status.PeerStatus> = []
+    for i in 0..n.links.len() {
+        if shown[i] is .Some(s) {
+            peers.push(status.PeerStatus { address: n.links[i].peer.clone(), edge: s.edge, phase: s.phase, rtt_us: s.rtt_us })
+        }
+    }
+    let said = n.publisher.publish(status.Status { pid: std.os.current_pid(), service: n.service, peers })
+    if said { n.shown = shown } else { n.retry_at = now + SHOW_RTT_US }
 }
 
 /// Milliseconds until `tick` has something to do: the resend wait while something is unacked.
@@ -466,6 +519,7 @@ priv fn quit(mut n: Node) needs { native.Os, std.sys.Clock, std.sys.Env, std.sys
     }
     inject(mut n)?
     n.s.close()
+    n.publisher.close()
 }
 
 /// Who we are and who `peer` is, from the files `hyprvein pair` left in `place`.
@@ -483,7 +537,7 @@ priv fn open_channel(place: str, peer: std.sys.Ipv4Addr) -> Channel needs { std.
 priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { Failed } {
     // Before Hyprland is touched: an unpaired computer fails here.
     let links: Vec<Link> = []
-    for p in cfg.peers { links.push(Link { edge: p.edge, peer: p.address.text(), chan: open_channel(reload.place, p.address)? }) }
+    for p in cfg.peers { links.push(Link { edge: p.edge, peer: p.address.text(), address: p.address, chan: open_channel(reload.place, p.address)? }) }
     let s = open(native.EDGES)?
     for i in 0..cfg.peers.len() {
         match s.connect(cfg.peers[i].address, cfg.port, cfg.dscp) {
@@ -496,6 +550,8 @@ priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.s
     let _ = s.locks()
     let n = Node {
         s, links
+        publisher: status.Publisher.open(status.here())
+        service: reload.service
         out: std.bytes.Bytes.with_capacity(wire.MAX_PACKET)
         sealed: std.bytes.Bytes.with_capacity(wire.MAX_PACKET + OVERHEAD)
     }
@@ -503,6 +559,7 @@ priv fn share(cfg: config.Settings, mut reload: Reload) needs { native.Os, std.s
     let (plain, reply) = (std.bytes.Bytes.with_capacity(wire.MAX_PACKET), std.bytes.Bytes.with_capacity(HANDSHAKE))
     let buf: [u8; 1097] = [0; 1097]
     for l in n.links { say("waiting for ${l.peer}")? }
+    tell_status(mut n)
     while true {
         let got = heard(n.s.wait(patience(n), n.cfg.spin))?
         if got.quit {

@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- While `hyprvein share` or `hyprvein service` runs, `$XDG_RUNTIME_DIR/hyprvein/status` says for each computer whether it is connected, whether the cursor is there or theirs is here, and the last latency measured while crossing. Read it with `cat`.
+
 ## [0.0.3] - 2027-01-01
 
 ### Added
