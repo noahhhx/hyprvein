@@ -12,6 +12,7 @@ hyprvein calls libxkbcommon to read the keyboard layout, which keeps a hand-writ
 | `src/ei.blood` | The EI wire format and receiver |
 | `src/wire.blood` | The packet layout, before encryption |
 | `src/pairing.blood` | Pairing |
+| `src/gui/window.blood` | [The GUI's window](gui.md), on a connection of its own |
 | `src/noise.blood` | The handshake |
 | `src/channel.blood` | The encrypted session |
 
@@ -24,6 +25,7 @@ An opcode is a message's index in its interface. To follow a protocol change, up
 | XML | Source |
 |---|---|
 | `wayland.xml` | Wayland 1.26 |
+| `xdg-shell`, `xdg-decoration`, `viewporter`, `fractional-scale`, `cursor-shape` | wayland-protocols 1.50 |
 | `hyprland-input-capture-v1.xml` | hyprland-protocols 0.8.0 |
 | `wlr-virtual-pointer-unstable-v1.xml` | wlr-protocols |
 | `virtual-keyboard-unstable-v1.xml` | `protocols/` in Hyprland 0.57.2 |

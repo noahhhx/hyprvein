@@ -34,6 +34,8 @@ edge = "left"
 
 ## Changing the file
 
+Edit the file yourself, or use [the window](usage.md#use-the-window), which writes it for you and keeps your comments.
+
 `hyprvein share` applies changes when you save the file. Every setting changes without a restart, including the computers and their edges. It prints `applied the new settings`.
 
 - During a crossing, the change waits until the cursor is back. The hotkey and the timeouts never change while you use another computer.

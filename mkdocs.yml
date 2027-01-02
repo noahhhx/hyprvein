@@ -59,4 +59,5 @@ nav:
       - Latency: design/latency.md
       - Hyprland notes: design/hyprland.md
       - Wayland and EI: design/wayland.md
+      - The window: design/gui.md
   - Changelog: changelog.md

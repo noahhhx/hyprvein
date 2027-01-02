@@ -55,6 +55,12 @@ edge = "right"
 To share with more computers, add a `[[peers]]` for each, with its own edge. Up to four fit, and one going
 offline doesn't affect the others.
 
+**Or use a window.** `hyprvein gui` does the same in a window: add and pair computers, start and stop,
+and change the settings. It is optional, and needs no extra libraries. See
+[Use the window](https://noahhhx.github.io/hyprvein/latest/usage/#use-the-window).
+
+<img src="docs/assets/gui.png" width="720" alt="The hyprvein window while it shares with two computers">
+
 **Start at login.** The Debian and Nix packages start hyprvein when you log in. It stays off until you add
 `[service] enabled = true` to the config file. If the other computer isn't there yet, it waits and connects
 when it appears. See [Start at login](https://noahhhx.github.io/hyprvein/latest/usage/#start-at-login).
