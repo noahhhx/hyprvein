@@ -1,0 +1,132 @@
+namespace hyprvein.conn
+
+priv fn socket() -> (i32, i32) needs { hyprvein.native.Wire } {
+    let fds: [i32; 2] = [-1; 2]
+    let _ = hyprvein.native.Wire.socketpair(1, 1 | 0o2000000, 0, mut fds) ?? -1
+    (fds[0], fds[1])
+}
+
+/// A connection, and one on the other end of its socket to send it events with.
+priv fn pair() -> (Conn, Conn) needs { hyprvein.native.Os, hyprvein.native.Wire } {
+    let (ours, theirs) = socket()
+    (Conn.on(ours) ?? Conn.new(), Conn.on(theirs) ?? Conn.new())
+}
+
+priv fn words_of(b: [u8]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..b.len() / 4 { out.push(std.bytes.load_u32_le(b, i * 4)) }
+    out
+}
+
+test "events come in order with their arguments, and a sync ends only on its own callback" {
+    provide { std.sys.Host, hyprvein.native.Wire, hyprvein.native.Os } {
+        let (c, server) = pair()
+        let frame = c.new_object(.Callback)
+        assert frame == 2 && !c.syncing()
+        c.sync()
+        server.req(frame, hyprvein.wayland.CALLBACK_DONE, [7])
+        server.req(3, hyprvein.wayland.CALLBACK_DONE, [8])
+        assert server.flush() && c.wait() && c.syncing()
+        let .Some(first) = c.next() else { assert false }
+        assert first.id == frame && first.kind == hyprvein.wayland.Kind.Callback
+        let args = first.args
+        assert args.u32(c.data()) == 7 && c.syncing()
+        assert c.next() is .Some(second) && second.id == 3 && !c.syncing()
+        assert c.next().is_none() && !c.dead
+        c.close()
+        server.close()
+    }
+}
+
+test "a released object's events are dropped with their descriptors, and its id is not used again" {
+    provide { std.sys.Host, hyprvein.native.Wire, hyprvein.native.Os } {
+        let (c, server) = pair()
+        let old = c.new_object(.Capture)
+        c.let_go(old)
+        let new = c.new_object(.Capture)
+        assert new == old + 1
+        let (watched, sent) = socket()
+        server.push_fd(sent)
+        server.req(old, hyprvein.wayland.CAPTURE_EIS_FD, [])
+        server.req(99, 0, [])
+        server.req(new, hyprvein.wayland.CAPTURE_DEACTIVATED, [4])
+        assert server.flush() && c.wait()
+        assert c.next() is .Some(m) && m.id == new && m.opcode == hyprvein.wayland.CAPTURE_DEACTIVATED
+        assert c.next().is_none() && !c.dead && c.take_fd().is_none()
+        let buf: [u8; 8] = [0; 8]
+        assert (hyprvein.native.Wire.recv(watched, mut buf, 0x40) ?? -1) == 0
+        hyprvein.native.close_fd(watched)
+        c.close()
+        server.close()
+    }
+}
+
+test "a descriptor pushed with a request arrives open at the other end" {
+    provide { std.sys.Host, hyprvein.native.Wire, hyprvein.native.Os } {
+        let (c, server) = pair()
+        let capture = c.new_object(.Capture)
+        let (watched, sent) = socket()
+        server.push_fd(sent)
+        server.req(capture, hyprvein.wayland.CAPTURE_EIS_FD, [])
+        assert server.flush() && c.wait() && c.next() is .Some(_)
+        let .Some(got) = c.take_fd() else { assert false }
+        assert c.take_fd().is_none()
+        let _ = hyprvein.native.Wire.send(got, b"x", 0x4000) ?? 0
+        let buf: [u8; 8] = [0; 8]
+        assert (hyprvein.native.Wire.recv(watched, mut buf, 0x40) ?? -1) == 1 && buf[0] == 'x'
+        hyprvein.native.close_fd(got)
+        hyprvein.native.close_fd(watched)
+        c.close()
+        server.close()
+    }
+}
+
+priv fn refused(id: u32, opcode: u32, args: [u32]) -> str needs { hyprvein.native.Os, hyprvein.native.Wire, std.sys.Stdio, std.sys.Stdio.CaptureControl } {
+    let (c, server) = pair()
+    let _ = c.new_object(.Capture)
+    server.req(id, opcode, args)
+    std.sys.Stdio.Capture.clear_stderr()
+    assert server.flush() && c.wait() && c.next().is_none() && c.dead
+    c.req(2, hyprvein.wayland.CAPTURE_ENABLE, [])
+    assert c.tx.is_empty()
+    c.close()
+    server.close()
+    (std.sys.Stdio.Capture.stderr_text() ?? "").trim().clone()
+}
+
+test "a display error or an event the interface does not have ends the connection, which then queues nothing" {
+    provide { std.sys.Host, hyprvein.native.Wire, hyprvein.native.Os } {
+        provide { std.sys.Stdio.Capture } {
+            assert refused(2, 9, []) == "interface 'hyprland_input_capture_v1' has no event 9"
+            assert refused(hyprvein.wayland.DISPLAY, hyprvein.wayland.DISPLAY_ERROR, [2, 3, 0]) == "hyprland_input_capture_v1#2: error 3:"
+            assert refused(hyprvein.wayland.DISPLAY, hyprvein.wayland.DISPLAY_ERROR, [7, 1, 0]) == "[destroyed object]: error 1:"
+        }
+    }
+}
+
+test "binding a global takes the next id and asks the registry for it by name" {
+    provide { std.sys.Host, hyprvein.native.Os } {
+        let c = Conn.new()
+        let registry = c.new_object(.Registry)
+        assert c.bind(registry, 4, .Seat, 3) == 3
+        assert words_of(c.tx.view_of()) == [2, 32 << 16, 4, 8, 0x735f_6c77, 0x0074_6165, 3, 3]
+    }
+}
+
+test "an event in and a request out allocate and copy nothing" {
+    provide { std.sys.Host, hyprvein.native.Wire, hyprvein.native.Os } {
+        let (c, server) = pair()
+        let capture = c.new_object(.Capture)
+        server.req(capture, hyprvein.wayland.CAPTURE_DEACTIVATED, [4])
+        assert server.flush()
+        let (allocs, copies) = (std.perf.heap_allocs(), std.perf.buffer_copies())
+        let read = c.read()
+        let got = c.next()
+        c.req(capture, hyprvein.wayland.CAPTURE_RELEASE, [4, 10, 20])
+        let flushed = c.flush()
+        assert std.perf.heap_allocs() - allocs == 0 && std.perf.buffer_copies() - copies == 0
+        assert read && got is .Some(_) && flushed
+        c.close()
+        server.close()
+    }
+}

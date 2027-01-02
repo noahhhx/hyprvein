@@ -110,49 +110,30 @@ pub extern service Sys {
 
 pub layer Os = { std.os.Libc, std.sys.ProcSys, std.os.EpollSys, Sys, hyprvein.xkb.Xkb }
 
-priv const AF_UNIX: i32 = 1
+pub const AF_UNIX: i32 = 1
 priv const AF_INET: i32 = 2
-priv const SOCK_STREAM: i32 = 1
+pub const SOCK_STREAM: i32 = 1
 priv const SOCK_DGRAM: i32 = 2
 priv const SOCK_NONBLOCK: i32 = 0o4000
-priv const SOCK_CLOEXEC: i32 = 0o2000000
-priv const MSG_DONTWAIT: i32 = 0x40
-priv const MSG_NOSIGNAL: i32 = 0x4000
-priv const MSG_CMSG_CLOEXEC: i32 = 0x4000_0000
-priv const SOL_SOCKET: i32 = 1
-priv const SCM_RIGHTS: i32 = 1
+pub const SOCK_CLOEXEC: i32 = 0o2000000
+pub const MSG_DONTWAIT: i32 = 0x40
+pub const MSG_NOSIGNAL: i32 = 0x4000
+pub const SOL_SOCKET: i32 = 1
 priv const SO_REUSEADDR: i32 = 2
 priv const SO_RCVTIMEO: i32 = 20
 priv const SO_SNDTIMEO: i32 = 21
 priv const IPPROTO_IP: i32 = 0
 priv const IP_TOS: i32 = 1
-priv const POLLIN: i16 = 1
-priv const POLLOUT: i16 = 4
-priv const F_GETFD: i32 = 1
-priv const F_SETFD: i32 = 2
-priv const FD_CLOEXEC: i32 = 1
+pub const POLLIN: i16 = 1
 priv const F_DUPFD_CLOEXEC: i32 = 1030
 priv const SIG_BLOCK: i32 = 0
 /// SIGHUP, SIGINT and SIGTERM, as bits of a `sigset_t`.
 priv const QUIT_SIGNALS: u64 = 1 << 0 | 1 << 1 | 1 << 14
 priv const SFD_NONBLOCK: i32 = 0o4000
 priv const SFD_CLOEXEC: i32 = 0o2000000
-priv const PROT_RW: i32 = 3
-priv const MAP_PRIVATE_ANON: i32 = 0x22
-priv const MAP_FAILED: u64 = 0xffff_ffff_ffff_ffff
-priv const SUN_PATH: u64 = 108
+pub const SUN_PATH: u64 = 108
 
-priv const TX_CAP: u64 = 65_536
-/// One read of Wayland events, staged in `page` because the descriptors come with them.
-priv const RX_READ: u64 = 16_384
-/// Room for a read and a message cut short by the last one.
-priv const RX_CAP: u64 = RX_READ + hyprvein.wayland.MAX_MESSAGE
 priv const EI_CAP: u64 = 65_536
-/// The page holds an iovec at 0, control messages at CTL and data from DATA.
-priv const CTL: u64 = 64
-priv const CTL_LEN: u64 = 256
-priv const DATA: u64 = 4096
-priv const PAGE_LEN: u64 = DATA + RX_READ
 
 /// An edge we capture, and its barrier once the pointer device has told us the monitors. The
 /// barrier's id is `barrier_id`, so `activated` says which edge was crossed.
@@ -165,20 +146,7 @@ priv struct Served {
 
 pub struct Session {
     priv served: Vec<Served> = []
-    priv wl: i32 = -1
-    priv tx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(TX_CAP)
-    priv tx_fds: Vec<i32> = []
-    priv rx: std.bytes.Bytes = std.bytes.Bytes.zeroed(RX_CAP)
-    priv rx_at: u64 = 0
-    priv rx_end: u64 = 0
-    priv rx_fds: Vec<i32> = []
-    priv page: u64 = 0
-    /// What each object is, by id, and whether we let it go. Ids count up from 2 and are never
-    /// reused, because the compositor refuses an id that skips ahead.
-    priv kinds: Vec<hyprvein.wayland.Kind> = [hyprvein.wayland.Kind.Free, hyprvein.wayland.Kind.Display]
-    priv gone: Vec<bool> = [false, false]
-    priv sync_id: u32 = 0
-    priv synced: bool = false
+    priv conn: hyprvein.conn.Conn = hyprvein.conn.Conn.new()
     /// The global being bound, its version, and the id it got.
     priv want: hyprvein.wayland.Kind = hyprvein.wayland.Kind.Free
     priv want_version: u32 = 0
@@ -200,7 +168,6 @@ pub struct Session {
     priv mods: [u32; 4] = [0; 4]
     priv sig: i32 = -1
     priv udps: Vec<i32> = []
-    priv dead: bool = false
     priv warned: bool = false
     /// When EI last logged, in seconds.
     priv logged: i64 = -1
@@ -229,11 +196,11 @@ pub fn epoch() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64()
 
 priv fn now_ms() -> u32 needs { std.sys.Clock } { (std.sys.Clock.now() / 1_000_000).to_u32() }
 
-priv fn close_fd(fd: i32) needs { std.os.Libc } {
+pub fn close_fd(fd: i32) needs { std.os.Libc } {
     if fd >= 0 { std.os.close_quiet(std.os.from_raw(fd)) }
 }
 
-priv fn unix_addr(path: str, len: u64) -> Vec<u8> {
+pub fn unix_addr(path: str, len: u64) -> Vec<u8> {
     let a: Vec<u8> = Vec.filled(len, 0)
     a[0] = 1
     let p = std.bytes.of_str(path)
@@ -241,198 +208,32 @@ priv fn unix_addr(path: str, len: u64) -> Vec<u8> {
     a
 }
 
-priv fn Session.new_object(mut s: Session, k: hyprvein.wayland.Kind) -> u32 {
-    s.kinds.push(k)
-    s.gone.push(false)
-    (s.kinds.len() - 1).to_u32()
-}
-
-/// Room for `n` more bytes of requests. Full means Hyprland stopped reading, so the session ends.
-priv fn Session.room(mut s: Session, n: u64) -> bool needs { Os } {
-    if s.tx.len() + n > TX_CAP { let _ = s.flush() }
-    if s.tx.len() + n > TX_CAP { s.dead = true }
-    !s.dead
-}
-
-priv fn Session.req(mut s: Session, id: u32, opcode: u32, args: [u32]) needs { Os } {
-    if id != 0 && s.room(hyprvein.wayland.HEADER + 4 * args.len()) { hyprvein.wayland.request(mut s.tx, id, opcode, args) }
-}
-
-/// Send what is queued, the way libwayland's flush does. False when some is left, because the
-/// socket is full (it goes with the next flush) or gone.
-pub fn Session.flush(mut s: Session) -> bool needs { Os } {
-    while !s.tx.is_empty() {
-        let fds = !s.tx_fds.is_empty()
-        let n = try { if fds { s.send_fds()? } else { Sys.send(s.wl, s.tx.view_of(), MSG_DONTWAIT | MSG_NOSIGNAL)? } } catch {
-            std.os.Errno { code } => {
-                if code == std.os.EINTR { continue }
-                return false
-            },
-        }
-        s.tx.consume(n.to_u64())
-        if fds {
-            for fd in s.tx_fds { close_fd(fd) }
-            s.tx_fds.clear()
-        }
-    }
-    true
-}
-
-/// The iovec for `len` bytes of the page's data, written where `msghdr` can point at it.
-priv fn Session.iov(s: Session, len: u64) -> u64 needs { Os } {
-    let iov: [u8; 16] = [0; 16]
-    std.bytes.store_u64_le_slice(mut iov, 0, s.page + DATA)
-    std.bytes.store_u64_le_slice(mut iov, 8, len)
-    let _ = Sys.copy_out(s.page, iov, 16)
-    s.page
-}
-
-priv fn Session.send_fds(mut s: Session) -> i64 needs { Os } fails { std.os.Errno } {
-    let n = std.num.min(s.tx.len(), RX_READ)
-    let _ = Sys.copy_out(s.page + DATA, s.tx.view_of(), n)
-    let ctl: [u8; 256] = [0; 256]
-    let count = std.num.min(s.tx_fds.len(), (CTL_LEN - 16) / 4)
-    std.bytes.store_u64_le_slice(mut ctl, 0, 16 + 4 * count)
-    std.bytes.store_u32_le_slice(mut ctl, 8, SOL_SOCKET.to_u32())
-    std.bytes.store_u32_le_slice(mut ctl, 12, SCM_RIGHTS.to_u32())
-    for i in 0..count { std.bytes.store_u32_le_slice(mut ctl, 16 + 4 * i, s.tx_fds[i].to_u32()) }
-    let space = 16 + (4 * count + 7) / 8 * 8
-    let _ = Sys.copy_out(s.page + CTL, ctl, space)
-    let msg = MsgHdr { iov: s.iov(n), iovlen: 1, control: s.page + CTL, controllen: space }
-    Sys.sendmsg(s.wl, msg, MSG_DONTWAIT | MSG_NOSIGNAL)?
-}
-
-/// Flush, waiting for room as libwayland does before it reads.
-priv fn Session.flush_all(mut s: Session) -> bool needs { Os } {
-    while !s.flush() {
-        if s.tx.is_empty() { return true }
-        let p = std.os.poll_batch(s.wl, POLLOUT)
-        let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), -1) catch {
-            std.os.Errno { code } => if code == std.os.EINTR { 0 } else { -1 },
-        }
-        if n < 0 { return false }
-        // Hung up, which poll reports beside writable. The next read finds out why.
-        if n > 0 && p.items[0].revents & (std.os.POLLERR | std.os.POLLHUP) != 0 { return true }
-    }
-    true
-}
-
-/// Read once. False when the stream has ended or broken; true when something was read or nothing
-/// is waiting.
-priv fn Session.wl_read(mut s: Session) -> bool needs { Os } {
-    if s.rx_at == s.rx_end {
-        s.rx_at = 0
-        s.rx_end = 0
-    } else if s.rx_at > 0 {
-        s.rx.copy_within(0, s.rx_at, s.rx_end - s.rx_at)
-        s.rx_end -= s.rx_at
-        s.rx_at = 0
-    }
-    let msg = MsgHdr { iov: s.iov(RX_READ), iovlen: 1, control: s.page + CTL, controllen: CTL_LEN }
-    let n = Sys.recvmsg(s.wl, mut msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) catch {
-        std.os.Errno { code } => return code == std.os.EAGAIN || code == std.os.EINTR,
-    }
-    if n > 0 {
-        let _ = Sys.copy_in(mut s.rx.slice_mut(s.rx_end, s.rx_end + n.to_u64()), s.page + DATA, n.to_u64())
-        s.rx_end += n.to_u64()
-    }
-    if msg.controllen >= 16 {
-        let ctl: [u8; 256] = [0; 256]
-        let _ = Sys.copy_in(mut ctl, s.page + CTL, msg.controllen)
-        let at: u64 = 0
-        while at + 16 <= msg.controllen {
-            let len = std.bytes.load_u64_le(ctl, at)
-            if len < 16 || at + len > msg.controllen { break }
-            let rights = std.bytes.load_u32_le(ctl, at + 8) == SOL_SOCKET.to_u32() && std.bytes.load_u32_le(ctl, at + 12) == SCM_RIGHTS.to_u32()
-            if rights {
-                for i in 0..(len - 16) / 4 { s.rx_fds.push(std.bytes.load_u32_le(ctl, at + 16 + 4 * i).to_i32()) }
-            }
-            at += (len + 7) / 8 * 8
-        }
-    }
-    n != 0
-}
-
-priv fn Session.take_fd(mut s: Session) -> Option<i32> {
-    if s.rx_fds.is_empty() { return .None }
-    let fd = s.rx_fds[0]
-    let _ = s.rx_fds.remove(0) ?? 0
-    .Some(fd)
-}
+pub fn Session.flush(mut s: Session) -> bool needs { Os } { s.conn.flush() }
 
 /// Handle every whole event read. False when the connection is broken.
 priv fn Session.wl_dispatch(mut s: Session, now: u64) -> bool needs { Os, std.sys.Stdio } {
-    while !s.dead {
-        let peeked = hyprvein.wayland.peek(s.rx.view_of(), s.rx_at, s.rx_end)
-        match peeked {
-            .More => return true,
-            .Bad => {
-                s.dead = true
-                return false
-            },
-            .Msg(h) => {
-                let at = s.rx_at
-                s.rx_at += h.size
-                s.wl_event(at, h, now)
-            },
-        }
-    }
-    false
+    while s.conn.next() is .Some(m) { s.wl_event(m, now) }
+    !s.conn.dead
 }
 
-priv fn Session.wl_event(mut s: Session, at: u64, h: hyprvein.wayland.Header, now: u64) needs { Os, std.sys.Stdio } {
-    let id = h.id.to_u64()
-    if id >= s.kinds.len() || s.kinds[id] == hyprvein.wayland.Kind.Free { return }
-    let kind = s.kinds[id]
-    if s.gone[id] {
-        // libwayland closes the descriptors that come for objects it let go.
-        for _ in 0..kind.fds(h.opcode) {
-            if s.take_fd() is .Some(fd) { close_fd(fd) }
-        }
-        return
-    }
-    if h.opcode >= kind.events() {
-        std.sys.Stdio.eprintln("interface '${kind.name()}' has no event ${h.opcode}")
-        s.dead = true
-        return
-    }
-    let ev = hyprvein.wayland.decode(kind, h.opcode, s.rx.view_of(), hyprvein.wayland.args(at, h))
+priv fn Session.wl_event(mut s: Session, m: hyprvein.conn.Msg, now: u64) needs { Os } {
+    let ev = hyprvein.wayland.decode(m.kind, m.opcode, s.conn.data(), m.args)
     match ev {
-        .Error { object, code, message } => {
-            let o = object.to_u64()
-            let named = o < s.kinds.len() && s.kinds[o] != hyprvein.wayland.Kind.Free && !s.gone[o]
-            let who = if named { "${s.kinds[o].name()}#$object" } else { "[destroyed object]" }
-            std.sys.Stdio.eprintln("$who: error ${code.to_i32()}: $message")
-            s.dead = true
-        },
         .Global { name, interface, version } => {
             if s.bound == 0 && s.want != hyprvein.wayland.Kind.Free && interface == s.want.name() {
-                let v = std.num.min(version, s.want_version)
-                s.bound = s.new_object(s.want)
-                if s.room(64 + interface.len()) {
-                    let b = hyprvein.wayland.begin(mut s.tx, h.id, hyprvein.wayland.REGISTRY_BIND)
-                    s.tx.push_u32_le(name)
-                    hyprvein.words.string(mut s.tx, std.bytes.of_str(interface))
-                    s.tx.push_u32_le(v)
-                    s.tx.push_u32_le(s.bound)
-                    hyprvein.wayland.finish(mut s.tx, b)
-                }
+                s.bound = s.conn.bind(m.id, name, s.want, std.num.min(version, s.want_version))
             }
         },
-        .Done => {
-            s.gone[id] = true
-            if h.id == s.sync_id { s.synced = true }
-        },
         .Keymap { format, size } => {
-            let .Some(fd) = s.take_fd() else {
-                s.dead = true
+            let .Some(fd) = s.conn.take_fd() else {
+                s.conn.dead = true
                 return
             }
             s.on_keymap(format, fd, size)
         },
         .EisFd => {
-            let .Some(fd) = s.take_fd() else {
-                s.dead = true
+            let .Some(fd) = s.conn.take_fd() else {
+                s.conn.dead = true
                 return
             }
             close_fd(s.eis)
@@ -447,7 +248,7 @@ priv fn Session.wl_event(mut s: Session, at: u64, h: hyprvein.wayland.Header, no
             }
         },
         .Deactivated { id } => s.q.push(Event { what: .Leave { id } }, now),
-        .Bad => { s.dead = true },
+        .Bad => { s.conn.dead = true },
         _ => (),
     }
 }
@@ -460,8 +261,8 @@ priv fn Session.on_keymap(mut s: Session, format: u32, fd: i32, size: u32) needs
             s.xkb = state
             let copy = std.os.Libc.fcntl(fd, F_DUPFD_CLOEXEC, 0) ?? -1
             if copy >= 0 {
-                s.tx_fds.push(copy)
-                s.req(s.keyboard, hyprvein.wayland.KEYBOARD_KEYMAP, [format, size])
+                s.conn.push_fd(copy)
+                s.conn.req(s.keyboard, hyprvein.wayland.KEYBOARD_KEYMAP, [format, size])
             }
         }
     }
@@ -470,65 +271,25 @@ priv fn Session.on_keymap(mut s: Session, format: u32, fd: i32, size: u32) needs
 
 /// Wait until the compositor has handled everything sent so far, handling what it sends meanwhile.
 priv fn Session.roundtrip(mut s: Session) -> bool needs { Os, std.sys.Clock, std.sys.Stdio } {
-    let id = s.new_object(.Callback)
-    s.req(hyprvein.wayland.DISPLAY, hyprvein.wayland.DISPLAY_SYNC, [id])
-    s.sync_id = id
-    s.synced = false
-    while !s.synced {
-        if s.dead || !s.flush_all() { return false }
-        let p = std.os.poll_batch(s.wl, POLLIN)
-        let _ = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), -1) ?? 0
-        if !s.wl_read() {
-            s.dead = true
-            return false
-        }
-        if !s.wl_dispatch(now_us()) { return false }
+    s.conn.sync()
+    while s.conn.syncing() {
+        if !s.conn.wait() || !s.wl_dispatch(now_us()) { return false }
     }
     true
 }
 
 /// Bind the one global that is `k`, at `version` or the compositor's if lower. 0 if it has none.
 priv fn Session.bind(mut s: Session, k: hyprvein.wayland.Kind, version: u32) -> u32 needs { Os, std.sys.Clock, std.sys.Stdio } {
-    let registry = s.new_object(.Registry)
-    s.req(hyprvein.wayland.DISPLAY, hyprvein.wayland.DISPLAY_GET_REGISTRY, [registry])
+    let registry = s.conn.new_object(.Registry)
+    s.conn.req(hyprvein.wayland.DISPLAY, hyprvein.wayland.DISPLAY_GET_REGISTRY, [registry])
     s.want = k
     s.want_version = version
     s.bound = 0
     let _ = s.roundtrip()
-    s.gone[registry.to_u64()] = true
+    s.conn.let_go(registry)
     s.want = .Free
     if s.bound == 0 { std.sys.Stdio.eprintln("hyprvein: compositor lacks ${k.name()}") }
     s.bound
-}
-
-/// The compositor's socket, found as libwayland finds it.
-priv fn display() -> i32 needs { Os, std.sys.Env, std.sys.Stdio } {
-    if std.sys.Env.var("WAYLAND_SOCKET") is .Some(v) {
-        let fd = (std.num.parse_i64(v) ?? -1).to_i32()
-        if fd < 0 { return -1 }
-        let flags = std.os.Libc.fcntl(fd, F_GETFD, 0) catch { std.os.Errno { .. } => return -1 }
-        let _ = std.os.Libc.fcntl(fd, F_SETFD, flags | FD_CLOEXEC) ?? 0
-        return fd
-    }
-    let name = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
-    let absolute = name.starts_with("/")
-    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
-    if !absolute && !runtime.starts_with("/") {
-        std.sys.Stdio.eprintln("error: XDG_RUNTIME_DIR is invalid or not set in the environment.")
-        return -1
-    }
-    let path = if absolute { name.clone() } else { "$runtime/$name" }
-    if path.len() + 1 > SUN_PATH {
-        std.sys.Stdio.eprintln("error: socket path \"$path\" plus null terminator exceeds 108 bytes")
-        return -1
-    }
-    let fd = std.os.Libc.socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return -1 }
-    let addr = unix_addr(path, 2 + path.len() + 1)
-    if (try Sys.connect(fd, addr, addr.len().to_u32())).is_err() {
-        close_fd(fd)
-        return -1
-    }
-    fd
 }
 
 /// Connect to Hyprland and capture input at `edges`: bit 0 is left, 1 right, 2 top, 3 bottom.
@@ -540,13 +301,8 @@ pub fn open(edges: u32) -> Option<Session> needs { Os, std.sys.Clock, std.sys.En
 }
 
 priv fn Session.start(mut s: Session) -> bool needs { Os, std.sys.Clock, std.sys.Env, std.sys.Stdio } {
-    s.wl = display()
-    if s.wl < 0 { return false }
-    s.page = Sys.mmap(0, PAGE_LEN, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
-    if s.page == MAP_FAILED {
-        s.page = 0
-        return false
-    }
+    let .Some(c) = hyprvein.conn.Conn.open() else { return false }
+    s.conn = c
     // Ctrl+C, kill and a closed terminal arrive through `wait`, so a crossing can end before we do.
     let set = std.sys.SigSet { words: [0; 16] }
     set.words[0] = QUIT_SIGNALS
@@ -556,40 +312,40 @@ priv fn Session.start(mut s: Session) -> bool needs { Os, std.sys.Clock, std.sys
 
     let pointers = s.bind(.PointerManager, 2)
     if pointers == 0 { return false }
-    s.pointer = s.new_object(.Pointer)
-    s.req(pointers, hyprvein.wayland.POINTER_MANAGER_CREATE, [0, s.pointer])
-    s.req(pointers, hyprvein.wayland.POINTER_MANAGER_DESTROY, [])
-    s.gone[pointers.to_u64()] = true
+    s.pointer = s.conn.new_object(.Pointer)
+    s.conn.req(pointers, hyprvein.wayland.POINTER_MANAGER_CREATE, [0, s.pointer])
+    s.conn.req(pointers, hyprvein.wayland.POINTER_MANAGER_DESTROY, [])
+    s.conn.let_go(pointers)
 
     // Made before asking for the layout, so there is one even on a computer with no keyboard.
     let seat = s.bind(.Seat, 3)
     let keyboards = s.bind(.KeyboardManager, 1)
     if seat == 0 || keyboards == 0 { return false }
-    s.keyboard = s.new_object(.VirtualKeyboard)
-    s.req(keyboards, hyprvein.wayland.KEYBOARD_MANAGER_CREATE, [seat, s.keyboard])
-    s.gone[keyboards.to_u64()] = true
-    let real = s.new_object(.Keyboard)
-    s.req(seat, hyprvein.wayland.SEAT_GET_KEYBOARD, [real])
+    s.keyboard = s.conn.new_object(.VirtualKeyboard)
+    s.conn.req(keyboards, hyprvein.wayland.KEYBOARD_MANAGER_CREATE, [seat, s.keyboard])
+    s.conn.let_go(keyboards)
+    let real = s.conn.new_object(.Keyboard)
+    s.conn.req(seat, hyprvein.wayland.SEAT_GET_KEYBOARD, [real])
     if !s.roundtrip() || s.xkb.is_none() {
         std.sys.Stdio.eprintln("hyprvein: cannot read the keyboard layout")
         return false
     }
-    s.req(real, hyprvein.wayland.KEYBOARD_RELEASE, [])
-    s.gone[real.to_u64()] = true
-    s.gone[seat.to_u64()] = true
+    s.conn.req(real, hyprvein.wayland.KEYBOARD_RELEASE, [])
+    s.conn.let_go(real)
+    s.conn.let_go(seat)
 
     let manager = s.bind(.CaptureManager, 2)
     if manager == 0 { return false }
     // Hyprland looks sessions up by this name, so it must be unique.
     let name = "hyprvein-${Sys.getpid()}-${now_us()}"
-    s.capture = s.new_object(.Capture)
-    if s.room(64) {
-        let b = hyprvein.wayland.begin(mut s.tx, manager, hyprvein.wayland.CAPTURE_MANAGER_CREATE)
-        s.tx.push_u32_le(s.capture)
-        hyprvein.words.string(mut s.tx, std.bytes.of_str(name))
-        hyprvein.wayland.finish(mut s.tx, b)
+    s.capture = s.conn.new_object(.Capture)
+    if s.conn.room(64) {
+        let b = hyprvein.wayland.begin(mut s.conn.tx, manager, hyprvein.wayland.CAPTURE_MANAGER_CREATE)
+        s.conn.tx.push_u32_le(s.capture)
+        hyprvein.words.string(mut s.conn.tx, std.bytes.of_str(name))
+        hyprvein.wayland.finish(mut s.conn.tx, b)
     }
-    s.gone[manager.to_u64()] = true
+    s.conn.let_go(manager)
     if !s.roundtrip() || s.eis < 0 { return false }
 
     s.ei = s.eis
@@ -645,7 +401,7 @@ priv fn Session.ei_dispatch(mut s: Session, now: u64) needs { Os, std.sys.Clock,
             .Dead => {
                 let why = s.receiver.why.clone()
                 if s.receiver.clean { s.ei_log("INFO", why) } else { s.ei_log("WARN", "Connection error: $why") }
-                s.dead = true
+                s.conn.dead = true
                 return
             },
         }
@@ -655,7 +411,7 @@ priv fn Session.ei_dispatch(mut s: Session, now: u64) needs { Os, std.sys.Clock,
 priv fn Session.ei_dead(mut s: Session, why: str) needs { std.sys.Clock, std.sys.Stdio } {
     s.receiver.dead = true
     s.ei_log("WARN", "Connection error: $why")
-    s.dead = true
+    s.conn.dead = true
 }
 
 /// Log as libei's default handler does.
@@ -751,10 +507,10 @@ priv fn Session.any_armed(s: Session) -> bool {
 /// Put the barriers of the armed edges in place of whatever Hyprland has. This changes nothing
 /// about whether a capture is enabled or active.
 priv fn Session.set_barriers(mut s: Session) needs { Os } {
-    s.req(s.capture, hyprvein.wayland.CAPTURE_CLEAR_BARRIERS, [])
+    s.conn.req(s.capture, hyprvein.wayland.CAPTURE_CLEAR_BARRIERS, [])
     for i in 0..s.served.len() {
         if s.served[i].armed && s.served[i].barrier is .Some(b) {
-            s.req(s.capture, hyprvein.wayland.CAPTURE_ADD_BARRIER, [0, barrier_id(s.served[i].edge), b.x1.to_u32(), b.y1.to_u32(), b.x2.to_u32(), b.y2.to_u32()])
+            s.conn.req(s.capture, hyprvein.wayland.CAPTURE_ADD_BARRIER, [0, barrier_id(s.served[i].edge), b.x1.to_u32(), b.y1.to_u32(), b.x2.to_u32(), b.y2.to_u32()])
         }
     }
 }
@@ -771,9 +527,9 @@ priv fn Session.place_barrier(mut s: Session, d: u64, now: u64) needs { Os, std.
     }
     if !found { return }
     s.set_barriers()
-    if s.any_armed() { s.req(s.capture, hyprvein.wayland.CAPTURE_ENABLE, []) }
+    if s.any_armed() { s.conn.req(s.capture, hyprvein.wayland.CAPTURE_ENABLE, []) }
     // Ready means Hyprland has the barriers.
-    if !s.roundtrip() { s.dead = true }
+    if !s.roundtrip() { s.conn.dead = true }
     for e in s.served {
         if e.barrier is .Some(b) { s.q.push(Event { what: .Ready { edge: e.edge, x: b.x1.to_f64(), y: b.y1.to_f64(), len: b.len } }, now) }
     }
@@ -905,7 +661,7 @@ pub fn Session.close(mut s: Session) needs { Os } {
     s.sig = -1
     if s.xkb is .Some(state) { state.unref() }
     s.xkb = .None
-    if s.keyboard != 0 { s.req(s.keyboard, hyprvein.wayland.KEYBOARD_DESTROY, []) }
+    if s.keyboard != 0 { s.conn.req(s.keyboard, hyprvein.wayland.KEYBOARD_DESTROY, []) }
     s.keyboard = 0
     if s.ei >= 0 {
         s.receiver.close(mut s.ei_tx)
@@ -915,21 +671,11 @@ pub fn Session.close(mut s: Session) needs { Os } {
     }
     close_fd(s.eis)
     s.eis = -1
-    if s.capture != 0 { s.req(s.capture, hyprvein.wayland.CAPTURE_DESTROY, []) }
+    if s.capture != 0 { s.conn.req(s.capture, hyprvein.wayland.CAPTURE_DESTROY, []) }
     s.capture = 0
-    if s.pointer != 0 { s.req(s.pointer, hyprvein.wayland.POINTER_DESTROY, []) }
+    if s.pointer != 0 { s.conn.req(s.pointer, hyprvein.wayland.POINTER_DESTROY, []) }
     s.pointer = 0
-    if s.wl >= 0 {
-        let _ = s.flush()
-        close_fd(s.wl)
-        s.wl = -1
-    }
-    for fd in s.tx_fds { close_fd(fd) }
-    s.tx_fds.clear()
-    for fd in s.rx_fds { close_fd(fd) }
-    s.rx_fds.clear()
-    if s.page != 0 { let _ = Sys.munmap(s.page, PAGE_LEN) }
-    s.page = 0
+    s.conn.close()
 }
 
 /// Wait for captured input, a packet on any socket, a signal to quit (until the process ends) or the
@@ -941,15 +687,15 @@ pub fn Session.close(mut s: Session) needs { Os } {
 pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> Option<Ready> needs { Os, std.sys.Clock, std.sys.Stdio } {
     let deadline = now_us() + timeout_ms.to_u64() * 1000
     while true {
-        if s.q.full { s.dead = true }
-        if s.dead { return .None }
+        if s.q.full { s.conn.dead = true }
+        if s.conn.dead { return .None }
         if !s.q.is_empty() { return .Some(Ready { input: true }) }
         let _ = s.flush()
         s.ei_flush()
         let now = now_us()
         let left: i32 = if now >= deadline { 0 } else { ((deadline - now + 999) / 1000).to_i32() }
         let p = std.os.poll_batch(s.ei, POLLIN)
-        p.items[1] = std.os.PollFd { fd: s.wl, events: POLLIN, revents: 0 }
+        p.items[1] = std.os.PollFd { fd: s.conn.fd, events: POLLIN, revents: 0 }
         p.items[2] = std.os.PollFd { fd: s.sig, events: POLLIN, revents: 0 }
         for i in 0..s.sockets() { p.items[3 + i] = std.os.PollFd { fd: s.udps[i], events: POLLIN, revents: 0 } }
         let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3 + s.sockets()), if spin { 0 } else { left }) catch {
@@ -963,12 +709,12 @@ pub fn Session.wait(mut s: Session, timeout_ms: i32, spin: bool) -> Option<Ready
             continue
         }
         if p.items[1].revents != 0 {
-            if !s.wl_read() { return .None }
+            if !s.conn.read() { return .None }
             if !s.wl_dispatch(now_us()) { return .None }
         }
         if p.items[0].revents != 0 { s.ei_service() }
-        if s.q.full { s.dead = true }
-        if s.dead { return .None }
+        if s.q.full { s.conn.dead = true }
+        if s.conn.dead { return .None }
         let packet = false
         for i in 0..s.sockets() { packet = packet || p.items[3 + i].revents != 0 }
         let ready = Ready { input: !s.q.is_empty(), packet, quit: p.items[2].revents != 0 }
@@ -1000,9 +746,9 @@ pub fn Session.arm(mut s: Session, edges: u32) needs { Os } {
     s.set_barriers()
     let now = s.any_armed()
     if now && !was {
-        s.req(s.capture, hyprvein.wayland.CAPTURE_ENABLE, [])
+        s.conn.req(s.capture, hyprvein.wayland.CAPTURE_ENABLE, [])
     } else if was && !now {
-        s.req(s.capture, hyprvein.wayland.CAPTURE_DISABLE, [])
+        s.conn.req(s.capture, hyprvein.wayland.CAPTURE_DISABLE, [])
     }
 }
 
@@ -1016,41 +762,41 @@ pub fn Session.armed(s: Session) -> u32 {
 
 /// End any capture and put the cursor at x, y. Hyprland moves it even when nothing is captured.
 pub fn Session.release(mut s: Session, id: u32, x: f64, y: f64) needs { Os } {
-    s.req(s.capture, hyprvein.wayland.CAPTURE_RELEASE, [id, x.to_i32().to_u32(), y.to_i32().to_u32()])
+    s.conn.req(s.capture, hyprvein.wayland.CAPTURE_RELEASE, [id, x.to_i32().to_u32(), y.to_i32().to_u32()])
 }
 
 /// dx, dy in 1/256 px. Injected input is sent by `flush` or the next `wait`.
 pub fn Session.move_by(mut s: Session, dx: i32, dy: i32) needs { Os, std.sys.Clock } {
-    s.req(s.pointer, hyprvein.wayland.POINTER_MOTION, [now_ms(), dx.to_u32(), dy.to_u32()])
-    s.req(s.pointer, hyprvein.wayland.POINTER_FRAME, [])
+    s.conn.req(s.pointer, hyprvein.wayland.POINTER_MOTION, [now_ms(), dx.to_u32(), dy.to_u32()])
+    s.conn.req(s.pointer, hyprvein.wayland.POINTER_FRAME, [])
 }
 
 pub fn Session.button(mut s: Session, code: u32, down: bool) needs { Os, std.sys.Clock } {
-    s.req(s.pointer, hyprvein.wayland.POINTER_BUTTON, [now_ms(), code, if down { 1 } else { 0 }])
-    s.req(s.pointer, hyprvein.wayland.POINTER_FRAME, [])
+    s.conn.req(s.pointer, hyprvein.wayland.POINTER_BUTTON, [now_ms(), code, if down { 1 } else { 0 }])
+    s.conn.req(s.pointer, hyprvein.wayland.POINTER_FRAME, [])
 }
 
 /// Hyprland applies the source to the axis sent last, so the source must follow each axis.
 priv fn Session.axis(mut s: Session, axis: u32, v: i32, wheel: bool) needs { Os, std.sys.Clock } {
     if v == 0 { return }
-    s.req(s.pointer, hyprvein.wayland.POINTER_AXIS, [now_ms(), axis, v.to_u32()])
-    s.req(s.pointer, hyprvein.wayland.POINTER_AXIS_SOURCE, [if wheel { hyprvein.wayland.WHEEL } else { hyprvein.wayland.FINGER }])
+    s.conn.req(s.pointer, hyprvein.wayland.POINTER_AXIS, [now_ms(), axis, v.to_u32()])
+    s.conn.req(s.pointer, hyprvein.wayland.POINTER_AXIS_SOURCE, [if wheel { hyprvein.wayland.WHEEL } else { hyprvein.wayland.FINGER }])
 }
 
 pub fn Session.scroll(mut s: Session, dx: i32, dy: i32, wheel: bool) needs { Os, std.sys.Clock } {
     s.axis(hyprvein.wayland.HORIZONTAL, dx, wheel)
     s.axis(hyprvein.wayland.VERTICAL, dy, wheel)
-    s.req(s.pointer, hyprvein.wayland.POINTER_FRAME, [])
+    s.conn.req(s.pointer, hyprvein.wayland.POINTER_FRAME, [])
 }
 
 pub fn Session.scroll_stop(mut s: Session, x: bool, y: bool) needs { Os, std.sys.Clock } {
     for axis in [hyprvein.wayland.VERTICAL, hyprvein.wayland.HORIZONTAL] {
         if (if axis == hyprvein.wayland.HORIZONTAL { x } else { y }) {
-            s.req(s.pointer, hyprvein.wayland.POINTER_AXIS_STOP, [now_ms(), axis])
-            s.req(s.pointer, hyprvein.wayland.POINTER_AXIS_SOURCE, [hyprvein.wayland.FINGER])
+            s.conn.req(s.pointer, hyprvein.wayland.POINTER_AXIS_STOP, [now_ms(), axis])
+            s.conn.req(s.pointer, hyprvein.wayland.POINTER_AXIS_SOURCE, [hyprvein.wayland.FINGER])
         }
     }
-    s.req(s.pointer, hyprvein.wayland.POINTER_FRAME, [])
+    s.conn.req(s.pointer, hyprvein.wayland.POINTER_FRAME, [])
 }
 
 /// Tell the compositor our modifier state, when it differs from what we last said (or `always`).
@@ -1060,12 +806,12 @@ priv fn Session.send_mods(mut s: Session, always: bool) needs { Os } {
     let m = state.mods()
     if !always && m == s.mods { return }
     s.mods = m
-    s.req(s.keyboard, hyprvein.wayland.KEYBOARD_MODIFIERS, m)
+    s.conn.req(s.keyboard, hyprvein.wayland.KEYBOARD_MODIFIERS, m)
 }
 
 /// `code` is an evdev key.
 pub fn Session.key(mut s: Session, code: u32, down: bool) needs { Os, std.sys.Clock } {
-    s.req(s.keyboard, hyprvein.wayland.KEYBOARD_KEY, [now_ms(), code, if down { 1 } else { 0 }])
+    s.conn.req(s.keyboard, hyprvein.wayland.KEYBOARD_KEY, [now_ms(), code, if down { 1 } else { 0 }])
     if s.xkb is .Some(state) { state.press(code, down) }
     s.send_mods(false)
 }

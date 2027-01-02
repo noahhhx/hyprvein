@@ -1,0 +1,320 @@
+/// One Wayland client connection: its socket, buffers, descriptors and objects.
+namespace hyprvein.conn
+
+priv const MSG_CMSG_CLOEXEC: i32 = 0x4000_0000
+priv const SCM_RIGHTS: i32 = 1
+priv const POLLOUT: i16 = 4
+priv const F_GETFD: i32 = 1
+priv const F_SETFD: i32 = 2
+priv const FD_CLOEXEC: i32 = 1
+priv const PROT_RW: i32 = 3
+priv const MAP_PRIVATE_ANON: i32 = 0x22
+priv const MAP_FAILED: u64 = 0xffff_ffff_ffff_ffff
+
+priv const TX_CAP: u64 = 65_536
+/// One read of Wayland events, staged in `page` because the descriptors come with them.
+priv const RX_READ: u64 = 16_384
+/// Room for a read and a message cut short by the last one.
+priv const RX_CAP: u64 = RX_READ + hyprvein.wayland.MAX_MESSAGE
+/// The page holds an iovec at 0, control messages at CTL and data from DATA.
+priv const CTL: u64 = 64
+priv const CTL_LEN: u64 = 256
+priv const DATA: u64 = 4096
+priv const PAGE_LEN: u64 = DATA + RX_READ
+
+/// One event. `args` points into `Conn.data` and holds until the next read.
+@derive(Copy)
+pub struct Msg {
+    pub id: u32
+    pub kind: hyprvein.wayland.Kind
+    pub opcode: u32
+    pub args: hyprvein.words.Cursor
+}
+
+pub struct Conn {
+    pub fd: i32 = -1
+    pub tx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(TX_CAP)
+    priv tx_fds: Vec<i32> = []
+    priv rx: std.bytes.Bytes = std.bytes.Bytes.zeroed(RX_CAP)
+    priv rx_at: u64 = 0
+    priv rx_end: u64 = 0
+    priv rx_fds: Vec<i32> = []
+    priv page: u64 = 0
+    /// What each object is, by id, and whether we let it go. Ids count up from 2 and are never
+    /// reused, because the compositor refuses an id that skips ahead.
+    priv kinds: Vec<hyprvein.wayland.Kind> = [hyprvein.wayland.Kind.Free, hyprvein.wayland.Kind.Display]
+    priv gone: Vec<bool> = [false, false]
+    priv sync_id: u32 = 0
+    pub dead: bool = false
+}
+
+pub fn Conn.new() -> Conn { Conn {} }
+
+pub fn Conn.open() -> Option<Conn> needs { hyprvein.native.Os, std.sys.Env, std.sys.Stdio } {
+    let fd = display()
+    if fd < 0 { return .None }
+    Conn.on(fd)
+}
+
+pub fn Conn.on(fd: i32) -> Option<Conn> needs { hyprvein.native.Os } {
+    let page = hyprvein.native.Sys.mmap(0, PAGE_LEN, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
+    if page == MAP_FAILED {
+        hyprvein.native.close_fd(fd)
+        return .None
+    }
+    .Some(Conn { fd, page })
+}
+
+/// The compositor's socket, found as libwayland finds it.
+priv fn display() -> i32 needs { hyprvein.native.Os, std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var("WAYLAND_SOCKET") is .Some(v) {
+        let fd = (std.num.parse_i64(v) ?? -1).to_i32()
+        if fd < 0 { return -1 }
+        let flags = std.os.Libc.fcntl(fd, F_GETFD, 0) catch { std.os.Errno { .. } => return -1 }
+        let _ = std.os.Libc.fcntl(fd, F_SETFD, flags | FD_CLOEXEC) ?? 0
+        return fd
+    }
+    let name = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
+    let absolute = name.starts_with("/")
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if !absolute && !runtime.starts_with("/") {
+        std.sys.Stdio.eprintln("error: XDG_RUNTIME_DIR is invalid or not set in the environment.")
+        return -1
+    }
+    let path = if absolute { name.clone() } else { "$runtime/$name" }
+    if path.len() + 1 > hyprvein.native.SUN_PATH {
+        std.sys.Stdio.eprintln("error: socket path \"$path\" plus null terminator exceeds 108 bytes")
+        return -1
+    }
+    let fd = std.os.Libc.socket(hyprvein.native.AF_UNIX, hyprvein.native.SOCK_STREAM | hyprvein.native.SOCK_CLOEXEC, 0) catch { std.os.Errno { .. } => return -1 }
+    let addr = hyprvein.native.unix_addr(path, 2 + path.len() + 1)
+    if (try hyprvein.native.Sys.connect(fd, addr, addr.len().to_u32())).is_err() {
+        hyprvein.native.close_fd(fd)
+        return -1
+    }
+    fd
+}
+
+pub fn Conn.new_object(mut c: Conn, k: hyprvein.wayland.Kind) -> u32 {
+    c.kinds.push(k)
+    c.gone.push(false)
+    (c.kinds.len() - 1).to_u32()
+}
+
+pub fn Conn.let_go(mut c: Conn, id: u32) { c.gone[id.to_u64()] = true }
+
+/// Room for `n` more bytes of requests. Full means Hyprland stopped reading, so the connection ends.
+pub fn Conn.room(mut c: Conn, n: u64) -> bool needs { hyprvein.native.Os } {
+    if c.tx.len() + n > TX_CAP { let _ = c.flush() }
+    if c.tx.len() + n > TX_CAP { c.dead = true }
+    !c.dead
+}
+
+pub fn Conn.req(mut c: Conn, id: u32, opcode: u32, args: [u32]) needs { hyprvein.native.Os } {
+    if id != 0 && c.room(hyprvein.wayland.HEADER + 4 * args.len()) { hyprvein.wayland.request(mut c.tx, id, opcode, args) }
+}
+
+pub fn Conn.bind(mut c: Conn, registry: u32, name: u32, k: hyprvein.wayland.Kind, version: u32) -> u32 needs { hyprvein.native.Os } {
+    let id = c.new_object(k)
+    let interface = k.name()
+    if c.room(64 + interface.len()) {
+        let b = hyprvein.wayland.begin(mut c.tx, registry, hyprvein.wayland.REGISTRY_BIND)
+        c.tx.push_u32_le(name)
+        hyprvein.words.string(mut c.tx, std.bytes.of_str(interface))
+        c.tx.push_u32_le(version)
+        c.tx.push_u32_le(id)
+        hyprvein.wayland.finish(mut c.tx, b)
+    }
+    id
+}
+
+pub fn Conn.sync(mut c: Conn) needs { hyprvein.native.Os } {
+    let id = c.new_object(.Callback)
+    c.req(hyprvein.wayland.DISPLAY, hyprvein.wayland.DISPLAY_SYNC, [id])
+    c.sync_id = id
+}
+
+pub fn Conn.syncing(c: Conn) -> bool { c.sync_id != 0 }
+
+/// Send what is queued, the way libwayland's flush does. False when some is left, because the
+/// socket is full (it goes with the next flush) or gone.
+pub fn Conn.flush(mut c: Conn) -> bool needs { hyprvein.native.Os } {
+    while !c.tx.is_empty() {
+        let fds = !c.tx_fds.is_empty()
+        let n = try { if fds { c.send_fds()? } else { hyprvein.native.Sys.send(c.fd, c.tx.view_of(), hyprvein.native.MSG_DONTWAIT | hyprvein.native.MSG_NOSIGNAL)? } } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                return false
+            },
+        }
+        c.tx.consume(n.to_u64())
+        if fds {
+            for fd in c.tx_fds { hyprvein.native.close_fd(fd) }
+            c.tx_fds.clear()
+        }
+    }
+    true
+}
+
+/// The iovec for `len` bytes of the page's data, written where `msghdr` can point at it.
+priv fn Conn.iov(c: Conn, len: u64) -> u64 needs { hyprvein.native.Os } {
+    let iov: [u8; 16] = [0; 16]
+    std.bytes.store_u64_le_slice(mut iov, 0, c.page + DATA)
+    std.bytes.store_u64_le_slice(mut iov, 8, len)
+    let _ = hyprvein.native.Sys.copy_out(c.page, iov, 16)
+    c.page
+}
+
+priv fn Conn.send_fds(mut c: Conn) -> i64 needs { hyprvein.native.Os } fails { std.os.Errno } {
+    let n = std.num.min(c.tx.len(), RX_READ)
+    let _ = hyprvein.native.Sys.copy_out(c.page + DATA, c.tx.view_of(), n)
+    let ctl: [u8; 256] = [0; 256]
+    let count = std.num.min(c.tx_fds.len(), (CTL_LEN - 16) / 4)
+    std.bytes.store_u64_le_slice(mut ctl, 0, 16 + 4 * count)
+    std.bytes.store_u32_le_slice(mut ctl, 8, hyprvein.native.SOL_SOCKET.to_u32())
+    std.bytes.store_u32_le_slice(mut ctl, 12, SCM_RIGHTS.to_u32())
+    for i in 0..count { std.bytes.store_u32_le_slice(mut ctl, 16 + 4 * i, c.tx_fds[i].to_u32()) }
+    let space = 16 + (4 * count + 7) / 8 * 8
+    let _ = hyprvein.native.Sys.copy_out(c.page + CTL, ctl, space)
+    let msg = hyprvein.native.MsgHdr { iov: c.iov(n), iovlen: 1, control: c.page + CTL, controllen: space }
+    hyprvein.native.Sys.sendmsg(c.fd, msg, hyprvein.native.MSG_DONTWAIT | hyprvein.native.MSG_NOSIGNAL)?
+}
+
+/// Flush, waiting for room as libwayland does before it reads.
+pub fn Conn.flush_all(mut c: Conn) -> bool needs { hyprvein.native.Os } {
+    while !c.flush() {
+        if c.tx.is_empty() { return true }
+        let p = std.os.poll_batch(c.fd, POLLOUT)
+        let n = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), -1) catch {
+            std.os.Errno { code } => if code == std.os.EINTR { 0 } else { -1 },
+        }
+        if n < 0 { return false }
+        // Hung up, which poll reports beside writable. The next read finds out why.
+        if n > 0 && p.items[0].revents & (std.os.POLLERR | std.os.POLLHUP) != 0 { return true }
+    }
+    true
+}
+
+pub fn Conn.wait(mut c: Conn) -> bool needs { hyprvein.native.Os } {
+    if c.dead || !c.flush_all() { return false }
+    let p = std.os.poll_batch(c.fd, hyprvein.native.POLLIN)
+    let _ = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(1), -1) ?? 0
+    if !c.read() {
+        c.dead = true
+        return false
+    }
+    true
+}
+
+/// Read once. False when the stream has ended or broken; true when something was read or nothing
+/// is waiting.
+pub fn Conn.read(mut c: Conn) -> bool needs { hyprvein.native.Os } {
+    if c.rx_at == c.rx_end {
+        c.rx_at = 0
+        c.rx_end = 0
+    } else if c.rx_at > 0 {
+        c.rx.copy_within(0, c.rx_at, c.rx_end - c.rx_at)
+        c.rx_end -= c.rx_at
+        c.rx_at = 0
+    }
+    let msg = hyprvein.native.MsgHdr { iov: c.iov(RX_READ), iovlen: 1, control: c.page + CTL, controllen: CTL_LEN }
+    let n = hyprvein.native.Sys.recvmsg(c.fd, mut msg, hyprvein.native.MSG_DONTWAIT | MSG_CMSG_CLOEXEC) catch {
+        std.os.Errno { code } => return code == std.os.EAGAIN || code == std.os.EINTR,
+    }
+    if n > 0 {
+        let _ = hyprvein.native.Sys.copy_in(mut c.rx.slice_mut(c.rx_end, c.rx_end + n.to_u64()), c.page + DATA, n.to_u64())
+        c.rx_end += n.to_u64()
+    }
+    if msg.controllen >= 16 {
+        let ctl: [u8; 256] = [0; 256]
+        let _ = hyprvein.native.Sys.copy_in(mut ctl, c.page + CTL, msg.controllen)
+        let at: u64 = 0
+        while at + 16 <= msg.controllen {
+            let len = std.bytes.load_u64_le(ctl, at)
+            if len < 16 || at + len > msg.controllen { break }
+            let rights = std.bytes.load_u32_le(ctl, at + 8) == hyprvein.native.SOL_SOCKET.to_u32() && std.bytes.load_u32_le(ctl, at + 12) == SCM_RIGHTS.to_u32()
+            if rights {
+                for i in 0..(len - 16) / 4 { c.rx_fds.push(std.bytes.load_u32_le(ctl, at + 16 + 4 * i).to_i32()) }
+            }
+            at += (len + 7) / 8 * 8
+        }
+    }
+    n != 0
+}
+
+pub fn Conn.take_fd(mut c: Conn) -> Option<i32> {
+    if c.rx_fds.is_empty() { return .None }
+    let fd = c.rx_fds[0]
+    let _ = c.rx_fds.remove(0) ?? 0
+    .Some(fd)
+}
+
+pub fn Conn.push_fd(mut c: Conn, fd: i32) { c.tx_fds.push(fd) }
+
+pub fn Conn.data(c: Conn) -> [u8] { c.rx.view_of() }
+
+pub fn Conn.next(mut c: Conn) -> Option<Msg> needs { hyprvein.native.Os, std.sys.Stdio } {
+    while !c.dead {
+        match hyprvein.wayland.peek(c.rx.view_of(), c.rx_at, c.rx_end) {
+            .More => return .None,
+            .Bad => { c.dead = true },
+            .Msg(h) => {
+                let args = hyprvein.wayland.args(c.rx_at, h)
+                c.rx_at += h.size
+                let id = h.id.to_u64()
+                if id >= c.kinds.len() || c.kinds[id] == hyprvein.wayland.Kind.Free { continue }
+                let kind = c.kinds[id]
+                if c.gone[id] {
+                    // libwayland closes the descriptors that come for objects it let go.
+                    for _ in 0..kind.fds(h.opcode) {
+                        if c.take_fd() is .Some(fd) { hyprvein.native.close_fd(fd) }
+                    }
+                    continue
+                }
+                if h.opcode >= kind.events() {
+                    std.sys.Stdio.eprintln("interface '${kind.name()}' has no event ${h.opcode}")
+                    c.dead = true
+                } else if kind == hyprvein.wayland.Kind.Display && h.opcode == hyprvein.wayland.DISPLAY_ERROR {
+                    c.on_error(args)
+                } else {
+                    if kind == hyprvein.wayland.Kind.Callback { c.on_done(h.id, args) }
+                    if !c.dead { return .Some(Msg { id: h.id, kind, opcode: h.opcode, args }) }
+                }
+            },
+        }
+    }
+    .None
+}
+
+priv fn Conn.on_error(mut c: Conn, args: hyprvein.words.Cursor) needs { std.sys.Stdio } {
+    if hyprvein.wayland.decode(.Display, hyprvein.wayland.DISPLAY_ERROR, c.rx.view_of(), args) is .Error { object, code, message } {
+        let o = object.to_u64()
+        let named = o < c.kinds.len() && c.kinds[o] != hyprvein.wayland.Kind.Free && !c.gone[o]
+        let who = if named { "${c.kinds[o].name()}#$object" } else { "[destroyed object]" }
+        std.sys.Stdio.eprintln("$who: error ${code.to_i32()}: $message")
+    }
+    c.dead = true
+}
+
+priv fn Conn.on_done(mut c: Conn, id: u32, args: hyprvein.words.Cursor) {
+    if hyprvein.wayland.decode(.Callback, hyprvein.wayland.CALLBACK_DONE, c.rx.view_of(), args) == hyprvein.wayland.Event.Bad {
+        c.dead = true
+        return
+    }
+    c.let_go(id)
+    if id == c.sync_id { c.sync_id = 0 }
+}
+
+pub fn Conn.close(mut c: Conn) needs { hyprvein.native.Os } {
+    if c.fd >= 0 {
+        let _ = c.flush()
+        hyprvein.native.close_fd(c.fd)
+        c.fd = -1
+    }
+    for fd in c.tx_fds { hyprvein.native.close_fd(fd) }
+    c.tx_fds.clear()
+    for fd in c.rx_fds { hyprvein.native.close_fd(fd) }
+    c.rx_fds.clear()
+    if c.page != 0 { let _ = hyprvein.native.Sys.munmap(c.page, PAGE_LEN) }
+    c.page = 0
+}

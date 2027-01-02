@@ -330,11 +330,11 @@ test "a full socket keeps the requests, and they go out whole and in order as it
             filled += n.to_u64()
         }
         let s = Session.new(2)
-        s.wl = pair[0]
+        s.conn.fd = pair[0]
         s.pointer = 5
         for i in 0..2000 { s.move_by(i.to_i32(), 0) }
-        let queued = s.tx.len()
-        assert !s.flush() && !s.tx.is_empty()
+        let queued = s.conn.tx.len()
+        assert !s.flush() && !s.conn.tx.is_empty()
         let got = std.bytes.Bytes.new()
         let chunk = std.bytes.Bytes.zeroed(5000)
         let flushed = false
@@ -344,7 +344,7 @@ test "a full socket keeps the requests, and they go out whole and in order as it
             if !flushed { flushed = s.flush() }
             if n <= 0 && flushed && got.len() < filled + queued { break }
         }
-        assert flushed && s.tx.is_empty() && got.len() == filled + queued
+        assert flushed && s.conn.tx.is_empty() && got.len() == filled + queued
         let b = got.view_of()
         let ok = true
         for i in 0..2000 {
@@ -364,11 +364,9 @@ test "events cut across reads wait for their rest, on both sockets" {
         let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut wl)?
         let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut ei)?
         let s = Session.new(2)
-        s.wl = wl[0]
+        s.conn = hyprvein.conn.Conn.on(wl[0]) ?? hyprvein.conn.Conn.new()
         s.ei = ei[0]
-        s.page = Sys.mmap(0, PAGE_LEN, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
-        s.kinds.push(.Capture)
-        s.gone.push(false)
+        let _ = s.conn.new_object(.Capture)
         let capture: u32 = 2
         let ev = std.bytes.Bytes.new()
         hyprvein.wayland.request(mut ev, capture, hyprvein.wayland.CAPTURE_ACTIVATED, [4, 10, 20, 2])
@@ -414,7 +412,7 @@ test "opening fails, rather than hangs, when the compositor has hung up" {
 priv fn queued(mut s: Session) -> Vec<str> {
     let out: Vec<str> = []
     let at: u64 = 0
-    let b = s.tx.view_of()
+    let b = s.conn.tx.view_of()
     while hyprvein.wayland.peek(b, at, b.len()) is .Msg(h) {
         let op = h.opcode
         if op == hyprvein.wayland.CAPTURE_CLEAR_BARRIERS {
@@ -430,7 +428,7 @@ priv fn queued(mut s: Session) -> Vec<str> {
         }
         at += h.size
     }
-    s.tx.clear()
+    s.conn.tx.clear()
     out
 }
 
@@ -476,10 +474,8 @@ test "a crossing through a barrier that is not ours is released where it happene
         let wl: [i32; 2] = [0; 2]
         let _ = Wire.socketpair(1, 1 | 0o2000000, 0, mut wl)?
         let s = Session.new(0b0010)
-        s.wl = wl[0]
-        s.page = Sys.mmap(0, PAGE_LEN, PROT_RW, MAP_PRIVATE_ANON, -1, 0)
-        s.kinds.push(.Capture)
-        s.gone.push(false)
+        s.conn = hyprvein.conn.Conn.on(wl[0]) ?? hyprvein.conn.Conn.new()
+        let _ = s.conn.new_object(.Capture)
         s.capture = 2
         let ev = std.bytes.Bytes.new()
         hyprvein.wayland.request(mut ev, 2, hyprvein.wayland.CAPTURE_ACTIVATED, [8, 70, 80, 9])
@@ -493,7 +489,6 @@ test "a crossing through a barrier that is not ours is released where it happene
         let b = back.view_of()[0..n.to_u64()]
         assert n == 20 && std.bytes.load_u32_le(b, 0) == 2 && std.bytes.load_u32_le(b, 4) & 0xffff == hyprvein.wayland.CAPTURE_RELEASE
         assert std.bytes.load_u32_le(b, 8) == 8 && std.bytes.load_u32_le(b, 12) == 70 && std.bytes.load_u32_le(b, 16) == 80
-        s.page = 0
         let _ = Wire.close(wl[0])
         let _ = Wire.close(wl[1])
     }
