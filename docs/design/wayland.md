@@ -7,6 +7,7 @@ hyprvein calls libxkbcommon to read the keyboard layout, which keeps a hand-writ
 | File | Holds |
 |---|---|
 | `src/native.blood` | The session: every socket, and the event queue |
+| `src/conn.blood` | One Wayland client connection: its socket, buffers, descriptors and objects |
 | `src/wayland.blood` | The Wayland wire format |
 | `src/ei.blood` | The EI wire format and receiver |
 | `src/wire.blood` | The packet layout, before encryption |
