@@ -146,6 +146,10 @@ pub fn peer_key(dir: str, ip: std.sys.Ipv4Addr) -> Option<[u8; 32]> needs { std.
     .None
 }
 
+pub fn paired(dir: str) -> Vec<std.sys.Ipv4Addr> needs { std.sys.Fs } fails { Problem } {
+    load_peers(dir)?.map { p => p.ip }
+}
+
 /// Remember that `ip` has `key`, replacing any earlier line for `ip`.
 pub fn save_peer(dir: str, ip: std.sys.Ipv4Addr, key: [u8; 32]) needs { std.sys.Fs } fails { Problem } {
     let peers = load_peers(dir)?

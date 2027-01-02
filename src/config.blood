@@ -151,6 +151,10 @@ priv fn Table.millis(mut t: Table, key: str, lo: i64, hi: i64) -> Option<u64> fa
     }
 }
 
+pub fn document(text: str) -> toml.Value fails { Problem } {
+    toml.parse(text) catch { e => fail Problem { why: "line ${e.line}, column ${e.col}: ${e.msg}" } }
+}
+
 /// The settings the text of a config file says, and the defaults for what it leaves out.
 pub fn parse(text: str) -> Settings fails { Problem } {
     let known: Vec<str> = []
@@ -160,7 +164,7 @@ pub fn parse(text: str) -> Settings fails { Problem } {
 /// `parse`, which also lists in `known` every setting it takes in the tables that `text` has, and
 /// every table it takes at all.
 priv fn parse_noting(text: str, mut known: Vec<str>) -> Settings fails { Problem } {
-    let doc = toml.parse(text) catch { e => fail Problem { why: "line ${e.line}, column ${e.col}: ${e.msg}" } }
+    let doc = document(text)?
     let s = Settings {}
     let root = Table { v: doc, path: "" }
     s.peers = peers_of(mut root, mut known)?

@@ -1,0 +1,172 @@
+namespace hyprvein.control
+
+priv fn fake(t: std.r#test.TempDir) -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let exe = t.join("fake")?
+    std.sys.Fs.write(exe, std.bytes.of_str("#!/bin/sh\necho \"ran $@\"\n"))?
+    let c = std.sys.command("chmod")
+    c.args.push("755")
+    c.args.push(exe.clone())
+    let r: Option<std.sys.Output> = try std.sys.Process.run(c)
+    assert r.is_some()
+    exe
+}
+
+priv fn finish(pid: i32) needs { std.sys.ProcSys, std.sys.Clock } {
+    let waited: u32 = 0
+    while !exited(pid) {
+        assert waited < 5000
+        std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 })
+        waited += 1
+    }
+}
+
+priv fn home(t: std.r#test.TempDir) -> std.sys.EnvMap fails { std.sys.IoError } {
+    let dir = t.join("run")?
+    std.sys.EnvMap.from([("XDG_RUNTIME_DIR", dir.clone()), ("XDG_CONFIG_HOME", dir.clone()), ("XDG_CONFIG_DIRS", dir)]) ?? std.sys.EnvMap.empty()
+}
+
+priv fn log() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
+    let .Some(d) = hyprvein.status.here() else { return "" }
+    std.sys.Fs.read_text(std.path.join(d, "log"))?
+}
+
+priv fn run(file: Option<str>, systemctl: str, exe: str) -> (bool, str) needs { std.os.Libc, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Problem, std.sys.IoError, std.Malformed } {
+    match launch(file, systemctl, exe, hyprvein.status.here(), false)? {
+        .Unit => (true, log()?),
+        .Child(pid) => {
+            finish(pid)
+            (false, log()?)
+        },
+    }
+}
+
+test "with the service off, start runs share in the background, its output in the log" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let exe = fake(t)?
+        let mine = t.join("mine.toml")?
+        std.sys.Fs.write(mine, std.bytes.of_str("[service]\nenabled = false\n"))?
+        let env = home(t)?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert run(.None, "true", exe)? == (false, "ran share\n")
+            assert run(.Some(mine.clone()), "true", exe)? == (false, "ran --config $mine share\n")
+            assert last_line() == .Some("ran --config $mine share")
+        }
+    }
+}
+
+test "with the service on, start asks systemd, and runs service itself if that fails" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let exe = fake(t)?
+        let on = "[service]\nenabled = true\n"
+        let config = t.join("run/hyprvein/config.toml")?
+        std.sys.Fs.make_dir_all(t.join("run/hyprvein")?)?
+        std.sys.Fs.write(config, std.bytes.of_str(on))?
+        let mine = t.join("mine.toml")?
+        std.sys.Fs.write(mine, std.bytes.of_str(on))?
+        let env = home(t)?
+        provide { std.sys.Env.Fixed(move env) } {
+            // `start` does nothing to a unit that is still stopping.
+            assert run(.None, exe, exe)? == (true, "ran --user restart hyprvein.service\n")
+            assert run(.None, "false", exe)? == (false, "ran service\n")
+            assert run(.None, "no-such-systemctl", exe)? == (false, "ran service\n")
+            assert run(.Some(mine.clone()), "true", exe)? == (false, "ran --config $mine service\n")
+        }
+    }
+}
+
+test "a child reads nothing, writes both streams to the log, and has a session of its own" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let out = t.join("out")?
+        let script = "read x || echo closed; echo wrong >&2; read -r pid comm state parent group session rest < /proc/self/stat; [ $$session = $$$$ ] && echo own"
+        let pid = spawn("sh", ["-c", script], out)?
+        finish(pid)
+        assert std.sys.Fs.read_text(out)? == "closed\nwrong\nown\n"
+        assert (try spawn("/no/such/hyprvein", [], out)).is_err()
+    }
+}
+
+test "start starts nothing while the lock stays held" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let env = home(t)?
+        provide { std.sys.Env.Fixed(move env) } {
+            let .Some(dir) = hyprvein.status.here() else { assert false }
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.Fs.write(std.path.join(dir, "log"), std.bytes.of_str("its log\n"))?
+            let p = hyprvein.status.Publisher.open(.Some(dir.clone()))
+            let why = match try launch(.None, "true", "true", .Some(dir.clone()), false) {
+                .Err(problem) => problem.why.clone(),
+                .Ok(_) => "",
+            }
+            assert why == "sharing is already on"
+            assert log()? == "its log\n"
+            p.close()
+        }
+    }
+}
+
+test "a child is not given the compositor connection that was handed to us" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let out = t.join("out")?
+        let env = std.sys.EnvMap.from([("WAYLAND_SOCKET", "7"), ("KEPT", "yes")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            finish(spawn("sh", ["-c", "echo $${WAYLAND_SOCKET-unset} $$KEPT"], out)?)
+        }
+        assert std.sys.Fs.read_text(out)? == "unset yes\n"
+    }
+}
+
+priv fn says(dir: str, pid: i32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(std.path.join(dir, "status"), std.bytes.of_str("status 1\npid $pid\nservice false\nend 1\n"))?
+}
+
+priv fn ended_by(pid: i32) -> i32 needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    assert std.sys.ProcSys.wait(pid, mut status, 0)? == pid
+    status.value & 0x7f
+}
+
+test "stop ends the process in the status file only while it holds the lock" {
+    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let env = home(t)?
+        provide { std.sys.Env.Fixed(move env) } {
+            let .Some(dir) = hyprvein.status.here() else { assert false }
+            std.sys.Fs.make_dir_all(dir)?
+            let spared = spawn("sleep", ["30"], "/dev/null")?
+            // Left over by a process that died, so nothing holds it.
+            says(dir, spared)?
+            stop()?
+            // SIGTERM first would be what it died of, not this SIGKILL.
+            let _ = std.sys.ProcSys.send_signal(spared, 9)?
+            assert ended_by(spared)? == 9
+
+            let pid = spawn("sleep", ["30"], "/dev/null")?
+            let p = hyprvein.status.Publisher.open(.Some(dir.clone()))
+            p.publish(hyprvein.status.Status { pid: pid.to_u32(), service: false, peers: [] })
+            stop()?
+            assert ended_by(pid)? == SIGTERM
+            stop()?
+            p.close()
+            stop()?
+        }
+    }
+}
+
+test "only a process that is itself in a service must start share outside it" {
+    let app = "/user.slice/user-1000.slice/user@1000.service/app.slice"
+    assert is_service("0::$app/gui.service\n")
+    assert !is_service("0::$app/app-hyprvein-12.scope\n")
+    assert !is_service("0::/user.slice/user-1000.slice/session-2.scope\n")
+    assert !is_service("")
+}
