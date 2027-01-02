@@ -4,7 +4,7 @@
 
 ### Added
 
-- `hyprvein gui` opens a window for the same settings and commands. It adds and pairs computers, puts each on a screen edge, starts and stops sharing, shows which computers are connected and where the cursor is, and changes the settings in the config file without losing your comments. Closing the window leaves sharing as it is. It needs no extra libraries, and you can keep using the command line beside it.
+- `hyprvein gui` opens a window for the same settings and commands. It adds and pairs computers, puts each on a screen edge, starts and stops sharing, shows which computers are connected and where the cursor is, and changes the settings in the config file without losing your comments. A new computer goes into the file only once it is paired. Closing the window leaves sharing as it is. It needs no extra libraries, and you can keep using the command line beside it. The .deb and Nix packages add it to your app launcher. It draws with a built-in subset of IBM Plex Mono, whose licence comes with every download.
 - While `hyprvein share` or `hyprvein service` runs, `$XDG_RUNTIME_DIR/hyprvein/status` says for each computer whether it is connected, whether the cursor is there or theirs is here, and the last latency measured while crossing. Read it with `cat`.
 
 ## [0.0.3] - 2027-01-01

@@ -16,6 +16,8 @@ The goal is the [lowest possible latency](latency.md). Packets can go missing, a
 
 **One plain config file.** Settings are in [TOML](config.md), where the XDG rules say.
 
+**An optional window.** [`hyprvein gui`](gui.md) is a separate process that works through the config file, so it adds nothing to the path of a motion.
+
 **Your layout.** The virtual keyboard uses the layout from the receiving computer's Hyprland config.
 
 **Encryption in Blood.** The cryptography comes from Blood's standard library. It is unaudited, and we took that risk knowingly. [Security](security.md) covers the keys, pairing, and known limits.

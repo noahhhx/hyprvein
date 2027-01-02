@@ -19,6 +19,8 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
 
     On NixOS, use the flake instead.
 
+    The binary contains a font, under the [SIL Open Font License](https://github.com/noahhhx/hyprvein/releases/latest/download/font-license.txt). The licence is a file in each release, beside the binary. The .deb and Nix packages install it in `share/doc/hyprvein/`.
+
     To [start at login](usage.md#start-at-login), install the unit for your user and enable it:
 
     ```sh
@@ -35,7 +37,7 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
 
     Run the same commands again to update.
 
-    The package starts hyprvein at login. There is nothing more to do.
+    The package starts hyprvein at login. There is nothing more to do. It also adds [the window](usage.md#use-the-window) to your app launcher.
 
 === "Nix"
 
@@ -48,7 +50,7 @@ The binary and the .deb also need glibc 2.36 and libxkbcommon 1.10 (1.12.3 for t
     };
     ```
 
-    Then add `inputs.hyprvein.packages.x86_64-linux.default` to `environment.systemPackages`. NixOS then starts hyprvein at login. There is nothing more to do.
+    Then add `inputs.hyprvein.packages.x86_64-linux.default` to `environment.systemPackages`. NixOS then starts hyprvein at login, and lists [the window](usage.md#use-the-window) in your app launcher. There is nothing more to do.
 
     Elsewhere, with flakes enabled:
 

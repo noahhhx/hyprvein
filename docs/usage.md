@@ -38,6 +38,34 @@ The cursor moves only between neighbours. Once it is on the laptop, it can't car
 
 If one computer goes offline, its edge stops capturing and the others carry on.
 
+## Use the window
+
+You can do all this in a window instead. The command line keeps working beside it. Open hyprvein from your app launcher, or run:
+
+```sh
+hyprvein gui
+```
+
+![The window while it shares with a computer on the left and one on the right](assets/gui.png){ width="720" }
+
+This computer is in the middle, with its four edges around it.
+
+1. Click the edge that leads to the other computer. Type that computer's IP address and click **Add**.
+2. Pairing starts. Do the same on the other computer. Each shows a code: type the code that the other screen shows, and click **Pair**. If the codes differ, don't pair.
+3. Click **Start**.
+
+![The window during pairing, with this computer's code and a field for the other's](assets/gui-pairing.png){ width="720" }
+
+- **Start** shares in the background, the same way `hyprvein share` does. With [start at login](#start-at-login) on, it starts that service. Closing the window leaves sharing running.
+- **Stop** stops hyprvein, whether the window, a terminal or systemd started it.
+- The window shows which computers are connected, where the cursor is, and the latency measured while crossing.
+- Click a computer to move it to another edge, pair it again or remove it. Pairing stops sharing for a moment, then starts it again. A new computer is saved only once it is paired, so giving up changes nothing. Removing the last one stops sharing.
+- **Settings** are saved to your [config file](config.md), and your comments stay. Press Enter to save a typed value, or Escape to drop it. If the file is read-only, for example because home-manager writes it, the window says so.
+- Without a mouse, use Tab, the arrow keys, Enter, Space and Escape. Ctrl+Q closes the window.
+- What **Start** prints goes to `$XDG_RUNTIME_DIR/hyprvein/log`. The login service logs to the journal.
+
+The window has no screen reader support, and no compose or dead keys. See the [other limits](design/gui.md#known-limits).
+
 ## Start at login
 
 The package installs a systemd user unit that runs `hyprvein service` when you log in. It does nothing until you turn it on:
@@ -71,6 +99,7 @@ hyprvein [--config FILE] pair [PEER_IP]
 hyprvein [--config FILE] share [EDGE PEER_IP] [spin] [stats]
 hyprvein [--config FILE] service
 hyprvein [--config FILE] config
+hyprvein [--config FILE] gui
 hyprvein bench N [spin]
 ```
 
@@ -81,6 +110,7 @@ hyprvein bench N [spin]
 | `share` | Move the cursor to `PEER_IP` when it goes through `EDGE`. The keyboard follows the cursor. Without them, share with every computer in the config file. |
 | `service` | Share with every computer in the config file, if it says `[service] enabled = true`. Otherwise say so and exit. The systemd user unit runs it. See [Start at login](#start-at-login). |
 | `config` | Check the config file and print the settings in use. |
+| `gui` | Open [the window](#use-the-window). |
 | `bench` | Time `N` motions on this computer, from the virtual mouse through Hyprland to capture. |
 | `spin` | Poll without sleeping. Latency is lower, and one core stays busy. |
 | `stats` | Print round-trip times to the peer. |
