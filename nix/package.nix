@@ -55,6 +55,8 @@ stdenv.mkDerivation {
       ../examples
       ../LICENSE
       ../packaging/hyprvein.service
+      ../packaging/hyprvein.desktop
+      ../docs/assets/logo.svg
     ];
   };
 
@@ -95,6 +97,11 @@ stdenv.mkDerivation {
       --replace-fail "ExecStart=hyprvein service" "ExecStart=$out/bin/hyprvein service"
     mkdir -p $out/share/systemd/user/graphical-session.target.wants
     ln -s ../hyprvein.service $out/share/systemd/user/graphical-session.target.wants/hyprvein.service
+    install -Dm644 packaging/hyprvein.desktop $out/share/applications/hyprvein.desktop
+    substituteInPlace $out/share/applications/hyprvein.desktop \
+      --replace-fail "Exec=hyprvein gui" "Exec=$out/bin/hyprvein gui"
+    install -Dm644 docs/assets/logo.svg $out/share/icons/hicolor/scalable/apps/hyprvein.svg
+    install -Dm644 src/gui/font-license.txt $out/share/doc/hyprvein/font-license.txt
     runHook postInstall
   '';
 

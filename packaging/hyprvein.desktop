@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=hyprvein
+Comment=Share one mouse and keyboard between Hyprland computers
+Exec=hyprvein gui
+Icon=hyprvein
+Terminal=false
+Categories=Utility;
+StartupWMClass=hyprvein
