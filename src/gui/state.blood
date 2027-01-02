@@ -1,0 +1,723 @@
+/// What the GUI shows and how it answers. `update` is pure: it returns what `app` is to do.
+namespace hyprvein.gui
+
+@derive(Copy, Eq, Show)
+pub enum Setting {
+    Release
+    Login
+    Crossings
+    Port
+    Dscp
+    Resend
+    Return
+    Offline
+    Spin
+    Stats
+}
+
+@derive(Copy, Eq, Show)
+pub enum Input {
+    Address
+    Code
+    Value(Setting)
+}
+
+@derive(Copy, Eq, Show)
+pub enum Act {
+    Power
+    Slot(hyprvein.Edge)
+    Type(Input)
+    Add
+    Move(hyprvein.Edge)
+    Pair
+    Remove
+    SavePair
+    CancelPair
+    Toggle(Setting)
+    Advanced
+}
+
+@derive(Eq)
+pub struct Desk {
+    pub path: str = ""
+    pub settings: hyprvein.config.Settings = hyprvein.config.Settings {}
+    pub broken: Option<str> = .None
+    pub paired: Vec<std.sys.Ipv4Addr> = []
+    pub keys_wrong: Option<str> = .None
+}
+
+@derive(Eq)
+pub enum Run {
+    Idle
+    Starting { who: hyprvein.control.Started, until_ns: u64 }
+    Stopping
+    Failed(str)
+}
+
+@derive(Eq)
+pub enum Stage {
+    Stopping
+    Waiting
+    Code { code: u32, typed: Field }
+}
+
+@derive(Eq)
+pub enum Pair {
+    Off
+    Active { ip: std.sys.Ipv4Addr, restart: bool, adding: Option<hyprvein.config.Peer>, stage: Stage }
+    Done(std.sys.Ipv4Addr)
+    Failed { ip: std.sys.Ipv4Addr, why: str }
+}
+
+@derive(Eq)
+pub enum Focus {
+    Off
+    On(Act)
+    Editing { setting: Setting, field: Field, was: str }
+}
+
+@derive(Eq)
+pub struct Note {
+    pub at: Act
+    pub why: str
+}
+
+@derive(Eq)
+pub struct Own {
+    pub peer: std.sys.Ipv4Addr
+    pub address: str
+}
+
+pub struct State {
+    pub desk: Desk = Desk {}
+    pub sharing: Option<hyprvein.status.Status> = .None
+    pub run: Run = .Idle
+    pub pair: Pair = .Off
+    pub selected: hyprvein.Edge = .Right
+    pub focus: Focus = .Off
+    pub ring: bool = false
+    pub address: Field = Field {}
+    pub note: Option<Note> = .None
+    pub own: Option<Own> = .None
+    pub advanced: bool = false
+    pub scroll: i32 = 0
+    pub pointer: Option<(i32, i32)> = .None
+    pub pressed: Option<Act> = .None
+}
+
+@derive(Eq)
+pub enum Msg {
+    Point { x: i32, y: i32 }
+    Leave
+    Press
+    Release
+    Wheel(i32)
+    Key { key: Key, text: str, ctrl: bool, shift: bool }
+    Pasted(str)
+    Focused(bool)
+    Close
+    Loaded(Desk)
+    Sharing(Option<hyprvein.status.Status>)
+    Launched { who: hyprvein.control.Started, until_ns: u64 }
+    StartFailed(str)
+    StopFailed(str)
+    Saved(hyprvein.edit.Change)
+    Refused { at: Act, why: str }
+    Located(Own)
+    PairCode(u32)
+    PairFailed(str)
+    PairSaved
+}
+
+@derive(Eq)
+pub enum Effect {
+    Start
+    Stop
+    Save { at: Act, change: hyprvein.edit.Change }
+    Locate(std.sys.Ipv4Addr)
+    OpenPair(std.sys.Ipv4Addr)
+    SavePair(str)
+    ClosePair
+    Reload
+    Paste
+    Quit
+}
+
+pub fn State.new(desk: Desk, sharing: Option<hyprvein.status.Status>) -> State {
+    let s = State { desk: desk.clone(), sharing: sharing.clone() }
+    if !desk.settings.peers.is_empty() {
+        s.selected = desk.settings.peers[0].edge
+    } else if sharing is .Some(st) && !st.peers.is_empty() {
+        s.selected = st.peers[0].edge
+    }
+    s
+}
+
+pub struct Side {
+    pub saved: Option<std.sys.Ipv4Addr> = .None
+    pub live: Option<hyprvein.status.PeerStatus> = .None
+    pub address: Option<std.sys.Ipv4Addr> = .None
+}
+
+priv fn address_of(text: str) -> Option<std.sys.Ipv4Addr> {
+    (try std.sys.Ipv4Addr.parse(text)).ok()
+}
+
+priv fn live_at(s: State, address: str) -> Option<hyprvein.status.PeerStatus> {
+    let .Some(st) = s.sharing else { return .None }
+    for p in st.peers {
+        if p.address == address { return .Some(p.clone()) }
+    }
+    .None
+}
+
+pub fn State.side(s: State, edge: hyprvein.Edge) -> Side {
+    for p in s.desk.settings.peers {
+        if p.edge == edge { return Side { saved: .Some(p.address), live: live_at(s, p.address.text()), address: .Some(p.address) } }
+    }
+    if s.pair is .Active { adding: .Some(p), .. } && p.edge == edge { return Side { address: .Some(p.address) } }
+    let .Some(st) = s.sharing else { return Side {} }
+    for p in st.peers {
+        let saved = s.desk.settings.peers.filter { x => x.address.text() == p.address }
+        if p.edge == edge && saved.is_empty() { return Side { live: .Some(p.clone()), address: address_of(p.address) } }
+    }
+    Side {}
+}
+
+pub fn State.paired(s: State, ip: std.sys.Ipv4Addr) -> bool { s.desk.paired.contains(ip) }
+
+pub fn State.pairing(s: State) -> bool { s.pair is .Active { .. } }
+
+pub fn State.focused(s: State) -> Option<Act> {
+    match s.focus {
+        .Off => .None,
+        .On(act) => .Some(act),
+        .Editing { setting, .. } => .Some(.Type(.Value(setting))),
+    }
+}
+
+pub fn State.field(s: State, input: Input) -> Field {
+    match input {
+        .Address => s.address.clone(),
+        .Code => if s.pair is .Active { stage: .Code { typed, .. }, .. } { typed.clone() } else { Field {} },
+        .Value(setting) => {
+            if s.focus is .Editing { setting: editing, field, .. } && editing == setting { return field.clone() }
+            Field { text: setting.value(s.desk.settings) }
+        },
+    }
+}
+
+pub fn Setting.path(x: Setting) -> str {
+    match x {
+        .Release => "keys.release",
+        .Login => "service.enabled",
+        .Crossings => "log.crossings",
+        .Port => "network.port",
+        .Dscp => "network.dscp",
+        .Resend => "timeouts.resend_ms",
+        .Return => "timeouts.return_ms",
+        .Offline => "timeouts.offline_ms",
+        .Spin => "performance.spin",
+        .Stats => "log.stats",
+    }
+}
+
+pub fn Setting.is_toggle(x: Setting) -> bool { x is .Login | .Crossings | .Spin | .Stats }
+
+pub fn Setting.value(x: Setting, c: hyprvein.config.Settings) -> str {
+    match x {
+        .Release => c.home.text(),
+        .Login => "${c.service}",
+        .Crossings => "${c.crossings}",
+        .Port => "${c.port}",
+        .Dscp => "${c.dscp}",
+        .Resend => "${c.resend_us / 1000}",
+        .Return => "${c.return_us / 1000}",
+        .Offline => "${c.offline_us / 1000}",
+        .Spin => "${c.spin}",
+        .Stats => "${c.stats}",
+    }
+}
+
+priv fn blur(mut s: State) -> Vec<Effect> {
+    let out: Vec<Effect> = []
+    if s.focus is .Editing { setting, field, was } {
+        if field.text != was && s.desk.broken.is_none() {
+            let change: hyprvein.edit.Change = .Set { path: setting.path(), value: field.text.trim().clone() }
+            out.push(.Save { at: .Type(.Value(setting)), change })
+        }
+    }
+    s.focus = .Off
+    out
+}
+
+priv fn edit_setting(mut s: State, setting: Setting) {
+    let value = setting.value(s.desk.settings)
+    s.focus = .Editing { setting, field: Field.selected(value), was: value.clone() }
+}
+
+priv fn select_text(mut s: State, input: Input) {
+    match input {
+        .Address => s.address.caret = .All,
+        .Code => {
+            if s.pair is .Active { ip, restart, adding, stage: .Code { code, typed } } {
+                let all = Field { text: typed.text.clone(), caret: .All }
+                s.pair = .Active { ip, restart, adding, stage: .Code { code, typed: all } }
+            }
+        },
+        .Value(_) => (),
+    }
+}
+
+priv fn focus_on(mut s: State, act: Act) -> Vec<Effect> {
+    if s.focused() == .Some(act) { return [] }
+    let out = blur(mut s)
+    match act {
+        .Type(.Value(setting)) => edit_setting(mut s, setting),
+        .Type(input) => {
+            s.focus = .On(act)
+            select_text(mut s, input)
+        },
+        _ => s.focus = .On(act),
+    }
+    out
+}
+
+priv fn begin_pair(mut s: State, ip: std.sys.Ipv4Addr, adding: Option<hyprvein.config.Peer>) -> Vec<Effect> {
+    if s.pairing() || s.run is .Starting { .. } | .Stopping { return [] }
+    s.focus = .Off
+    s.note = .None
+    let restart = s.sharing.is_some()
+    let stage: Stage = if restart { .Stopping } else { .Waiting }
+    s.pair = .Active { ip, restart, adding, stage }
+    if restart { [.Stop] } else { [.OpenPair(ip)] }
+}
+
+priv fn end_pair(mut s: State, next: Pair) -> Vec<Effect> {
+    let .Active { restart, adding, .. } = s.pair else { return [] }
+    s.pair = next.clone()
+    if s.focused() == .Some(.Type(.Code)) || s.focused() == .Some(.CancelPair) || s.focused() == .Some(.SavePair) {
+        s.focus = .Off
+    }
+    let out: Vec<Effect> = [.ClosePair]
+    if next is .Done(_) && adding is .Some(peer) { out.push(.Save { at: .Add, change: .AddPeer(peer) }) }
+    if restart { out.push(.Start) }
+    out
+}
+
+priv fn save_code(s: State) -> Vec<Effect> {
+    if s.pair is .Active { stage: .Code { typed, .. }, .. } && typed.text.len() == 6 { return [.SavePair(typed.text.clone())] }
+    []
+}
+
+priv fn select(mut s: State, edge: hyprvein.Edge) {
+    if edge == s.selected || s.pairing() { return }
+    s.selected = edge
+    s.address = Field {}
+    s.note = .None
+    s.pair = .Off
+}
+
+priv fn add(mut s: State) -> Vec<Effect> {
+    let side = s.side(s.selected)
+    if side.saved.is_some() || s.desk.broken.is_some() { return [] }
+    let typed = if side.address is .Some(a) { a.text() } else { s.address.text.trim().clone() }
+    let address = address_of(typed) ?? std.sys.Ipv4Addr.UNSPECIFIED
+    if address == std.sys.Ipv4Addr.UNSPECIFIED {
+        s.note = .Some(Note { at: .Add, why: "Type four numbers, like 192.168.1.20" })
+        return focus_on(mut s, .Type(.Address))
+    }
+    if edge_of(s, address) is .Some(taken) {
+        s.note = .Some(Note { at: .Add, why: "${address.text()} is already on the ${taken.name()} edge" })
+        return focus_on(mut s, .Type(.Address))
+    }
+    let peer = hyprvein.config.Peer { address, edge: s.selected }
+    if !s.paired(address) { return begin_pair(mut s, address, .Some(peer)) }
+    [.Save { at: .Add, change: .AddPeer(peer) }]
+}
+
+priv fn failed_pair(mut s: State, ip: std.sys.Ipv4Addr, adding: Option<hyprvein.config.Peer>, why: str) -> Pair {
+    if adding is .None { return .Failed { ip, why: why.clone() } }
+    s.note = .Some(Note { at: .Add, why: why.clone() })
+    .Off
+}
+
+priv fn activate(mut s: State, act: Act) -> Vec<Effect> {
+    match act {
+        .Power => {
+            if s.pairing() || s.run is .Starting { .. } | .Stopping { return [] }
+            if s.sharing.is_none() { return [.Start] }
+            s.run = .Stopping
+            [.Stop]
+        },
+        .Slot(edge) => {
+            select(mut s, edge)
+            if s.side(edge).address.is_none() && s.desk.broken.is_none() && !s.pairing() {
+                focus_on(mut s, .Type(.Address))
+            } else {
+                []
+            }
+        },
+        .Type(_) => focus_on(mut s, act),
+        .Add => add(mut s),
+        .Move(edge) => {
+            if s.side(s.selected).saved is .Some(address) && edge != s.selected {
+                return [.Save { at: act, change: .MovePeer { address, edge } }]
+            }
+            []
+        },
+        .Pair => if s.side(s.selected).saved is .Some(ip) { begin_pair(mut s, ip, .None) } else { [] },
+        .Remove => {
+            if s.side(s.selected).saved is .Some(address) { return [.Save { at: act, change: .RemovePeer(address) }] }
+            []
+        },
+        .SavePair => save_code(s),
+        .CancelPair => end_pair(mut s, .Off),
+        .Toggle(setting) => {
+            let on = setting.value(s.desk.settings) == "true"
+            [.Save { at: act, change: .Set { path: setting.path(), value: "${!on}" } }]
+        },
+        .Advanced => {
+            s.advanced = !s.advanced
+            []
+        },
+    }
+}
+
+priv fn clicked(mut s: State, screen: Screen, x: i32, y: i32) -> Vec<Effect> {
+    s.ring = false
+    let .Some(hit) = screen.at(x, y) else {
+        s.pressed = .None
+        return blur(mut s)
+    }
+    s.pressed = .Some(hit.act)
+    let .Type(input) = hit.act else { return [] }
+    let again = s.focused() == .Some(hit.act)
+    let out = focus_on(mut s, hit.act)
+    if again { place(mut s, input, screen.column(hit.rect, s.field(input), x)) }
+    out
+}
+
+priv fn change_field(mut s: State, input: Input, change: (Field) -> Field) {
+    match input {
+        .Address => s.address = change(s.address.clone()),
+        .Code => {
+            if s.pair is .Active { ip, restart, adding, stage: .Code { code, typed } } {
+                let next = change(typed.clone())
+                if next.text != digits_of(next.text) || next.text.len() > 6 { return }
+                s.pair = .Active { ip, restart, adding, stage: .Code { code, typed: next } }
+            }
+        },
+        .Value(setting) => {
+            if s.focus is .Editing { setting: editing, field, was } && editing == setting {
+                s.focus = .Editing { setting, field: change(field.clone()), was: was.clone() }
+            }
+        },
+    }
+}
+
+priv fn digits_of(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in std.bytes.of_str(text) {
+        if b >= '0' && b <= '9' { out.push_byte(b) }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn place(mut s: State, input: Input, at: u64) {
+    change_field(mut s, input) { f => Field { text: f.text.clone(), caret: .At(at) } }
+}
+
+priv fn typing(s: State) -> Option<Input> {
+    if s.focused() is .Some(.Type(input)) { .Some(input) } else { .None }
+}
+
+priv fn clean(input: Input, text: str) -> str {
+    if input == .Code { text.replace(" ", "") } else { text.clone() }
+}
+
+priv fn insert(mut s: State, input: Input, typed: str, pasted: bool) {
+    let text = clean(input, typed)
+    change_field(mut s, input) { f =>
+        let next = f.clone()
+        if pasted { next.paste(text) } else { next.insert(text) }
+        next
+    }
+    if s.note is .Some(n) && n.at == .Add && input == .Address { s.note = .None }
+}
+
+priv fn tab(mut s: State, screen: Screen, back: bool) -> Vec<Effect> {
+    let n = screen.hits.len()
+    if n == 0 { return [] }
+    let current = s.focused()
+    let next = if back { n - 1 } else { 0 }
+    for i in 0..n {
+        if current == .Some(screen.hits[i].act) {
+            next = if back { (i + n - 1) % n } else { (i + 1) % n }
+            break
+        }
+    }
+    let hit = screen.hits[next]
+    if next >= screen.pinned { s.scroll = screen.reveal(hit.rect, s.scroll) }
+    s.ring = true
+    focus_on(mut s, hit.act)
+}
+
+priv fn toward(key: Key) -> Option<hyprvein.Edge> {
+    match key {
+        .Left => .Some(.Left),
+        .Right => .Some(.Right),
+        .Up => .Some(.Top),
+        .Down => .Some(.Bottom),
+        _ => .None,
+    }
+}
+
+priv fn escape(mut s: State) -> Vec<Effect> {
+    if s.pairing() { return end_pair(mut s, .Off) }
+    s.focus = .Off
+    s.note = .None
+    if s.run is .Failed(_) { s.run = .Idle }
+    []
+}
+
+priv fn enter(mut s: State) -> Vec<Effect> {
+    match s.focused() {
+        .Some(.Type(.Address)) => add(mut s),
+        .Some(.Type(.Code)) => save_code(s),
+        .Some(.Type(.Value(setting))) => {
+            let out = blur(mut s)
+            edit_setting_as_typed(mut s, setting, out)
+            out
+        },
+        .Some(act) => activate(mut s, act),
+        .None => [],
+    }
+}
+
+priv fn edit_setting_as_typed(mut s: State, setting: Setting, saving: Vec<Effect>) {
+    let value = setting.value(s.desk.settings)
+    for e in saving {
+        if e is .Save { change: .Set { value: typed, .. }, .. } { value = typed.clone() }
+    }
+    s.focus = .Editing { setting, field: Field.selected(value), was: value.clone() }
+}
+
+priv fn keyed(mut s: State, screen: Screen, key: Key, text: str, ctrl: bool, shift: bool) -> Vec<Effect> {
+    if ctrl && key == .Char {
+        match std.text.ascii_lower_str(text) {
+            "q" => return quit(mut s),
+            "v" => return if typing(s).is_some() { [.Paste] } else { [] },
+            "a" => {
+                if typing(s) is .Some(input) {
+                    change_field(mut s, input) { f => Field { text: f.text.clone(), caret: .All } }
+                }
+                return []
+            },
+            _ => return [],
+        }
+    }
+    match key {
+        .Tab => tab(mut s, screen, shift),
+        .Escape => escape(mut s),
+        .Enter => enter(mut s),
+        .Char => {
+            if typing(s) is .Some(input) {
+                insert(mut s, input, text, false)
+                []
+            } else if text == " " && s.focused() is .Some(act) {
+                activate(mut s, act)
+            } else {
+                []
+            }
+        },
+        _ => {
+            if typing(s) is .Some(input) {
+                change_field(mut s, input) { f =>
+                    let next = f.clone()
+                    next.edit(key, ctrl)
+                    next
+                }
+                return []
+            }
+            if s.focused() is .Some(.Slot(_)) && toward(key) is .Some(edge) {
+                s.ring = true
+                select(mut s, edge)
+                return focus_on(mut s, .Slot(edge))
+            }
+            []
+        },
+    }
+}
+
+priv fn quit(mut s: State) -> Vec<Effect> {
+    let out = blur(mut s)
+    for e in end_pair(mut s, .Off) { out.push(e.clone()) }
+    out.push(.Quit)
+    out
+}
+
+priv fn shares(mut s: State, now: Option<hyprvein.status.Status>) -> Vec<Effect> {
+    if s.sharing == now { return [] }
+    s.sharing = now.clone()
+    match s.run {
+        .Starting { .. } | .Failed(_) if now.is_some() => s.run = .Idle,
+        .Stopping if now.is_none() => s.run = .Idle,
+        _ => (),
+    }
+    let out: Vec<Effect> = [.Reload]
+    if now.is_none() && s.pair is .Active { ip, restart, adding, stage: .Stopping } {
+        s.pair = .Active { ip, restart, adding, stage: .Waiting }
+        out.push(.OpenPair(ip))
+    }
+    out
+}
+
+priv fn loaded(mut s: State, desk: Desk) {
+    let before = s.desk.clone()
+    s.desk = desk.clone()
+    if desk.broken.is_some() {
+        s.desk.settings = before.settings.clone()
+        s.desk.paired = before.paired.clone()
+    }
+    if s.focus is .Editing { setting, field, was } {
+        let value = setting.value(s.desk.settings)
+        if field.text == was && value != was { edit_setting(mut s, setting) }
+    }
+}
+
+/// The sharing process refuses a file with no computer in it, and would go on with the old ones.
+priv fn shares_with_nobody(s: State, removed: std.sys.Ipv4Addr) -> bool {
+    let .Some(st) = s.sharing else { return false }
+    s.desk.settings.peers.is_empty() || st.peers.filter { p => p.address != removed.text() }.is_empty()
+}
+
+priv fn saved(mut s: State, change: hyprvein.edit.Change) -> Vec<Effect> {
+    s.note = .None
+    if s.run is .Failed(_) { s.run = .Idle }
+    match change {
+        .AddPeer(p) => {
+            s.selected = p.edge
+            s.address = Field {}
+            if s.pair != .Done(p.address) { s.pair = .Off }
+            s.focus = .On(.Slot(p.edge))
+            [.Locate(p.address)]
+        },
+        .MovePeer { edge, .. } => {
+            s.selected = edge
+            []
+        },
+        .RemovePeer(address) => {
+            s.pair = .Off
+            s.focus = .On(.Slot(s.selected))
+            if !shares_with_nobody(s, address) { return [] }
+            s.run = .Stopping
+            [.Stop]
+        },
+        .Set { .. } => [],
+    }
+}
+
+priv fn refused(mut s: State, at: Act, why: str) {
+    s.note = .Some(Note { at, why: why.clone() })
+    if at is .Type(.Value(setting)) && s.focus is .Editing { setting: editing, .. } && editing == setting {
+        edit_setting(mut s, setting)
+    }
+}
+
+pub fn update(mut s: State, screen: Screen, msg: Msg) -> Vec<Effect> {
+    match msg {
+        .Point { x, y } => {
+            s.pointer = .Some((x, y))
+            []
+        },
+        .Leave => {
+            s.pointer = .None
+            s.pressed = .None
+            []
+        },
+        .Press => if s.pointer is .Some((x, y)) { clicked(mut s, screen, x, y) } else { [] },
+        .Release => {
+            let pressed = s.pressed
+            s.pressed = .None
+            if s.pointer is .Some((x, y)) && screen.at(x, y) is .Some(hit) && pressed == .Some(hit.act) {
+                if hit.act is .Type(_) { return [] }
+                let out = focus_on(mut s, hit.act)
+                for e in activate(mut s, hit.act) { out.push(e.clone()) }
+                return out
+            }
+            []
+        },
+        .Wheel(dy) => {
+            s.scroll = std.num.clamp(std.num.min(s.scroll, screen.max_scroll) + dy, 0, screen.max_scroll)
+            []
+        },
+        .Key { key, text, ctrl, shift } => keyed(mut s, screen, key, text, ctrl, shift),
+        .Pasted(text) => {
+            if typing(s) is .Some(input) { insert(mut s, input, text, true) }
+            []
+        },
+        .Focused(on) => if on { [.Reload] } else { [] },
+        .Close => quit(mut s),
+        .Loaded(desk) => {
+            loaded(mut s, desk)
+            []
+        },
+        .Sharing(now) => shares(mut s, now),
+        .Launched { who, until_ns } => {
+            // A start happens only once the old process has let its lock go.
+            s.sharing = .None
+            s.run = .Starting { who, until_ns }
+            []
+        },
+        .StartFailed(why) => {
+            s.run = .Failed(why.clone())
+            []
+        },
+        .StopFailed(why) => {
+            s.run = .Failed(why.clone())
+            if s.pair is .Active { ip, adding, stage: .Stopping, .. } {
+                let next = failed_pair(mut s, ip, adding, why)
+                s.pair = next
+            }
+            []
+        },
+        .Saved(change) => saved(mut s, change),
+        .Refused { at, why } => {
+            refused(mut s, at, why)
+            []
+        },
+        .Located(own) => {
+            s.own = .Some(own.clone())
+            []
+        },
+        .PairCode(code) => {
+            if s.pair is .Active { ip, restart, adding, stage: .Waiting } {
+                s.pair = .Active { ip, restart, adding, stage: .Code { code, typed: Field {} } }
+                s.selected = edge_of(s, ip) ?? s.selected
+                let out = focus_on(mut s, .Type(.Code))
+                return out
+            }
+            []
+        },
+        .PairFailed(why) => {
+            let .Active { ip, adding, .. } = s.pair else { return [] }
+            let next = failed_pair(mut s, ip, adding, why)
+            end_pair(mut s, next)
+        },
+        .PairSaved => {
+            let .Active { ip, .. } = s.pair else { return [] }
+            if s.run is .Failed(_) { s.run = .Idle }
+            let out = end_pair(mut s, .Done(ip))
+            out.push(.Reload)
+            out
+        },
+    }
+}
+
+priv fn edge_of(s: State, ip: std.sys.Ipv4Addr) -> Option<hyprvein.Edge> {
+    for p in s.desk.settings.peers {
+        if p.address == ip { return .Some(p.edge) }
+    }
+    .None
+}

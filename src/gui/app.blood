@@ -1,0 +1,317 @@
+/// `hyprvein gui`: the window, one poll loop, and the effects `update` asks for.
+namespace hyprvein.gui
+
+priv const WIDTH: u32 = 960
+priv const HEIGHT: u32 = 640
+priv const MIN_WIDTH: u32 = 420
+priv const MIN_HEIGHT: u32 = 400
+priv const START_CHECK_MS: i32 = 50
+priv const START_NS: u64 = 5_000_000_000
+priv const WHEEL_SPEED: i32 = 2
+
+priv struct App {
+    file: Option<str>
+    win: Window
+    state: State
+    screen: Screen = Screen.new()
+    shown: Scene = Scene.new()
+    canvas: Canvas = Canvas.new()
+    width: u32 = 0
+    height: u32 = 0
+    scale120: u32 = 120
+    stale: bool = true
+    dirty: bool = true
+    waiting: bool = false
+    flush: bool = false
+    pair: Vec<hyprvein.PairRun> = []
+    watch: Vec<hyprvein.status.Watcher> = []
+    news: bool = true
+    child: Option<i32> = .None
+    quit: bool = false
+}
+
+priv fn config_path(file: Option<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    if file is .Some(path) { return path.clone() }
+    let all = hyprvein.config.here()
+    for path in all {
+        if std.sys.Fs.exists(path) ?? false { return path.clone() }
+    }
+    all.get_cloned(0) ?? ""
+}
+
+priv fn config_text(path: str) -> str needs { std.sys.Fs } fails { hyprvein.config.Problem } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .NotFound | .NotDir) { fail hyprvein.config.Problem { why: "cannot be read (${kind.message()})" } }
+            ""
+        },
+        std.Malformed { at } => fail hyprvein.config.Problem { why: "is not text: bad byte at $at" },
+    }
+}
+
+priv fn short_path(path: str, home: Option<str>) -> str {
+    if home is .Some(h) && h.len() > 1 && path.starts_with("$h/") { return "~${path[h.len()..path.len()]}" }
+    path.clone()
+}
+
+priv fn read_desk(file: Option<str>) -> Desk needs { std.sys.Fs, std.sys.Env } {
+    let path = config_path(file)
+    let desk = Desk { path: short_path(path, std.sys.Env.var("HOME")) }
+    try {
+        desk.settings = hyprvein.config.parse(config_text(path)?)?
+    } catch {
+        hyprvein.config.Problem { why } => desk.broken = .Some("${desk.path}: $why"),
+    }
+    try {
+        let place = hyprvein.keys.here()?
+        desk.paired = hyprvein.keys.paired(place)?
+    } catch {
+        hyprvein.keys.Problem { why } => desk.keys_wrong = .Some(why.clone()),
+    }
+    desk
+}
+
+priv fn App.touch(mut a: App) {
+    a.stale = true
+    a.dirty = true
+}
+
+priv fn App.refresh(mut a: App) {
+    if !a.stale { return }
+    view(a.state, a.width.to_i32(), a.height.to_i32(), a.scale120, mut a.screen)
+    a.stale = false
+}
+
+priv fn App.send(mut a: App, msg: Msg) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    a.refresh()
+    let effects = update(mut a.state, a.screen, msg)
+    a.touch()
+    for e in effects { a.perform(e) }
+}
+
+priv fn App.save(mut a: App, at: Act, change: hyprvein.edit.Change) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let path = config_path(a.file)
+    let failed: Option<str> = try {
+        let out = hyprvein.edit.apply(config_text(path)?, change)?
+        hyprvein.edit.save(path, out)?
+        .None
+    } catch {
+        hyprvein.config.Problem { why } => .Some(why.clone()),
+    }
+    a.send(.Loaded(read_desk(a.file)))
+    if failed is .Some(why) { a.send(.Refused { at, why: why.clone() }) } else { a.send(.Saved(change.clone())) }
+}
+
+priv fn App.reap(mut a: App) needs { std.sys.ProcSys } {
+    if a.child is .Some(pid) && hyprvein.control.exited(pid) { a.child = .None }
+}
+
+priv fn App.start(mut a: App) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    a.reap()
+    try {
+        let who = hyprvein.control.start(a.file)?
+        if who is .Child(pid) { a.child = .Some(pid) }
+        a.send(.Launched { who, until_ns: std.sys.Clock.now() + START_NS })
+    } catch {
+        hyprvein.control.Problem { why } => a.send(.StartFailed(why.clone())),
+    }
+}
+
+priv fn start_said(who: hyprvein.control.Started) -> str needs { std.sys.Fs, std.sys.Env } {
+    if who == .Unit { return "Could not start. See journalctl --user -u hyprvein" }
+    match hyprvein.control.last_line() {
+        .Some(line) => "Could not start: $line",
+        .None => "Could not start: hyprvein stopped at once",
+    }
+}
+
+priv fn App.check_start(mut a: App) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let .Starting { who, until_ns } = a.state.run else { return }
+    let died = if who is .Child(pid) { hyprvein.control.exited(pid) } else { false }
+    if died { a.child = .None }
+    if died || std.sys.Clock.now() >= until_ns { a.send(.StartFailed(start_said(who))) }
+}
+
+priv fn App.open_pair(mut a: App, ip: std.sys.Ipv4Addr) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    let port = a.state.desk.settings.port
+    try {
+        let place = hyprvein.keys.here() catch { hyprvein.keys.Problem { why } => fail hyprvein.Failed { why } }
+        let run = hyprvein.PairRun.open(ip, place, port)?
+        let own = run.local()
+        a.pair.push(move run)
+        if own is .Some(me) { a.send(.Located(Own { peer: ip, address: me.text() })) }
+    } catch {
+        hyprvein.Failed { why } => a.send(.PairFailed(why.clone())),
+    }
+}
+
+priv fn App.close_pair(mut a: App) needs { std.sys.Net } {
+    for run in mut a.pair { run.close() }
+    a.pair.clear()
+}
+
+priv fn App.step_pair(mut a: App) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    if a.pair.is_empty() || a.pair[0].fd() < 0 { return }
+    try {
+        if a.pair[0].step(std.sys.Clock.now())? is .Some(code) { a.send(.PairCode(code)) }
+    } catch {
+        hyprvein.Failed { why } => a.send(.PairFailed(why.clone())),
+    }
+}
+
+priv fn App.save_pair(mut a: App, typed: str) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    if a.pair.is_empty() { return }
+    try {
+        a.pair[0].save(typed)?
+        a.send(.PairSaved)
+    } catch {
+        hyprvein.Failed { why } => a.send(.PairFailed(why.clone())),
+    }
+}
+
+priv fn App.perform(mut a: App, e: Effect) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    match e {
+        .Start => a.start(),
+        .Stop => {
+            try {
+                hyprvein.control.stop()?
+            } catch {
+                hyprvein.control.Problem { why } => a.send(.StopFailed(why.clone())),
+            }
+        },
+        .Save { at, change } => a.save(at, change),
+        .Locate(ip) => {
+            if hyprvein.local_toward(ip, a.state.desk.settings.port) is .Some(me) {
+                a.send(.Located(Own { peer: ip, address: me.text() }))
+            }
+        },
+        .OpenPair(ip) => a.open_pair(ip),
+        .SavePair(typed) => a.save_pair(typed),
+        .ClosePair => a.close_pair(),
+        .Reload => a.send(.Loaded(read_desk(a.file))),
+        .Paste => a.win.request_paste(),
+        .Quit => a.quit = true,
+    }
+}
+
+priv fn Screen.act_at(v: Screen, x: i32, y: i32) -> Option<Act> {
+    if v.at(x, y) is .Some(hit) { .Some(hit.act) } else { .None }
+}
+
+priv fn App.moved(mut a: App, x: i32, y: i32) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    a.refresh()
+    let before = if a.state.pointer is .Some((px, py)) { a.screen.act_at(px, py) } else { Option<Act>.None }
+    let after = a.screen.act_at(x, y)
+    if before == after {
+        let _ = update(mut a.state, a.screen, .Point { x, y })
+    } else {
+        a.send(.Point { x, y })
+    }
+}
+
+priv fn App.on(mut a: App, ev: Event) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    match ev {
+        .Resize { width, height, scale120 } => {
+            a.width = width
+            a.height = height
+            a.scale120 = scale120
+            a.waiting = false
+            a.flush = true
+            a.touch()
+        },
+        .Motion { x, y } => a.moved(x, y),
+        .Leave => a.send(.Leave),
+        .Button { button, down } => {
+            if button == .Left { a.send(if down { .Press } else { .Release }) }
+        },
+        .Scroll { dy } => a.send(.Wheel(WHEEL_SPEED * dy)),
+        .Key { key, text, ctrl, shift, alt, super, .. } => {
+            if !alt && !super { a.send(.Key { key, text: text.clone(), ctrl, shift }) }
+        },
+        .Focus(on) => a.send(.Focused(on)),
+        .Paste(text) => a.send(.Pasted(text.clone())),
+        .Frame => {
+            a.waiting = false
+            a.flush = true
+        },
+        .Close => a.send(.Close),
+    }
+}
+
+priv fn App.draw(mut a: App) needs { Os } {
+    if a.width == 0 { return }
+    if a.dirty && !a.waiting {
+        a.refresh()
+        let changed = damage(a.shown, a.screen.scene)
+        a.canvas.paint(a.screen.scene, changed.rects())
+        if !changed.rects().is_empty() || a.flush {
+            a.win.present(a.canvas.pixels(), a.width, a.height, changed.rects())
+            a.waiting = !changed.rects().is_empty()
+        }
+        std.mem.swap(mut a.shown, mut a.screen.scene)
+        a.dirty = false
+    } else if a.flush {
+        a.win.present(a.canvas.pixels(), a.canvas.width.to_u32(), a.canvas.height.to_u32(), [])
+    }
+    a.flush = false
+    let shape: Shape = if a.state.pointer is .Some((x, y)) && a.screen.at(x, y) is .Some(hit) { hit.shape } else { .Default }
+    a.win.cursor(shape)
+}
+
+priv fn sooner(a: i32, b: i32) -> i32 {
+    if a < 0 { b } else { std.num.min(a, b) }
+}
+
+priv fn App.sleep(mut a: App) needs { Os, std.sys.Clock } {
+    let timeout = a.win.timeout()
+    let pair_fd: i32 = -1
+    if !a.pair.is_empty() {
+        pair_fd = a.pair[0].fd()
+        if a.pair[0].wait_ns(std.sys.Clock.now()) is .Some(ns) { timeout = sooner(timeout, ((ns + 999_999) / 1_000_000).to_i32()) }
+    }
+    if a.state.run is .Starting { .. } { timeout = sooner(timeout, START_CHECK_MS) }
+    let p = std.os.poll_batch(a.win.fd(), hyprvein.native.POLLIN)
+    p.items[1] = std.os.PollFd { fd: a.watch_fd(), events: hyprvein.native.POLLIN, revents: 0 }
+    p.items[2] = std.os.PollFd { fd: pair_fd, events: hyprvein.native.POLLIN, revents: 0 }
+    let woke = std.os.Libc.poll(mut p, std.ffi.CNfds.from_u64(3), timeout) ?? 0
+    a.news = woke > 0 && p.items[1].revents != 0
+}
+
+priv fn App.watch_fd(a: App) -> i32 { if a.watch.is_empty() { -1 } else { a.watch[0].fd() } }
+
+priv fn App.look(mut a: App) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    if !a.news || a.watch.is_empty() { return }
+    let now = a.watch[0].read()
+    if now == a.state.sharing { return }
+    a.send(.Sharing(now))
+    a.reap()
+}
+
+priv fn App.run(mut a: App) needs { Os, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } {
+    while !a.quit && a.win.alive() {
+        a.win.dispatch()
+        while !a.quit && a.win.next() is .Some(ev) { a.on(ev) }
+        a.look()
+        a.step_pair()
+        a.check_start()
+        if a.quit { break }
+        a.draw()
+        a.sleep()
+    }
+}
+
+pub fn show(file: Option<str>) needs { Os, hyprvein.status.Inotify, std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { hyprvein.Failed } {
+    let .Some(win) = Window.open("hyprvein", "hyprvein", WIDTH, HEIGHT) else { fail hyprvein.Failed { why: "cannot open a window" } }
+    win.set_min_size(MIN_WIDTH, MIN_HEIGHT)
+    // Watch first, so that no change slips in between.
+    let watch: Vec<hyprvein.status.Watcher> = []
+    if hyprvein.status.Watcher.open(hyprvein.status.here()) is .Some(w) { watch.push(w) }
+    let state = State.new(read_desk(file), hyprvein.status.current(hyprvein.status.here()))
+    let a = App { file: file.clone(), win, state, watch }
+    a.run()
+    let lost = !a.quit
+    a.close_pair()
+    for w in mut a.watch { w.close() }
+    a.win.close()
+    if lost { fail hyprvein.Failed { why: "lost the window: the compositor closed the connection" } }
+}

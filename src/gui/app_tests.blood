@@ -1,0 +1,17 @@
+namespace hyprvein.gui
+
+test "a computer paired before it was added to the file counts as paired" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let state = t.join("state")?
+        let place = std.path.join(state, "hyprvein")
+        hyprvein.keys.ensure_dir(place)?
+        let ip = std.sys.Ipv4Addr.from_octets([10, 0, 0, 3])
+        hyprvein.keys.save_peer(place, ip, [7; 32])?
+        let env = std.sys.EnvMap.from([("XDG_STATE_HOME", state)])?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert read_desk(.Some(t.join("config.toml")?)).paired == [ip]
+        }
+    }
+}
