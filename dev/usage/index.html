@@ -399,6 +399,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#use-the-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Use the window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#start-at-login" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -488,6 +499,8 @@
       
         
           
+        
+      
         
       
         
@@ -719,6 +732,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../design/gui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -819,6 +860,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#use-the-window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Use the window
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#start-at-login" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -903,6 +955,28 @@ hyprvein<span class="w"> </span>share<span class="w"> </span>left<span class="w"
 <p>One computer can share with up to four others, one for each edge. Say a laptop sits left of your desktop, and a tablet sits right of it. On the desktop, put a <code>[[peers]]</code> for each in the <a href="../config/#several-computers">config file</a> and pair with each. The laptop and the tablet each name only the desktop, through the edge that faces it. Then run <code>hyprvein share</code> on all three.</p>
 <p>The cursor moves only between neighbours. Once it is on the laptop, it can't carry on to the tablet through the desktop. Push it back to the desktop first.</p>
 <p>If one computer goes offline, its edge stops capturing and the others carry on.</p>
+<h2 id="use-the-window">Use the window</h2>
+<p>You can do all this in a window instead. The command line keeps working beside it. Open hyprvein from your app launcher, or run:</p>
+<div class="highlight"><pre><span></span><code>hyprvein<span class="w"> </span>gui
+</code></pre></div>
+<p><img alt="The window while it shares with a computer on the left and one on the right" src="../assets/gui.png" width="720" /></p>
+<p>This computer is in the middle, with its four edges around it.</p>
+<ol>
+<li>Click the edge that leads to the other computer. Type that computer's IP address and click <strong>Add</strong>.</li>
+<li>Pairing starts. Do the same on the other computer. Each shows a code: type the code that the other screen shows, and click <strong>Pair</strong>. If the codes differ, don't pair.</li>
+<li>Click <strong>Start</strong>.</li>
+</ol>
+<p><img alt="The window during pairing, with this computer's code and a field for the other's" src="../assets/gui-pairing.png" width="720" /></p>
+<ul>
+<li><strong>Start</strong> shares in the background, the same way <code>hyprvein share</code> does. With <a href="#start-at-login">start at login</a> on, it starts that service. Closing the window leaves sharing running.</li>
+<li><strong>Stop</strong> stops hyprvein, whether the window, a terminal or systemd started it.</li>
+<li>The window shows which computers are connected, where the cursor is, and the latency measured while crossing.</li>
+<li>Click a computer to move it to another edge, pair it again or remove it. Pairing stops sharing for a moment, then starts it again. A new computer is saved only once it is paired, so giving up changes nothing. Removing the last one stops sharing.</li>
+<li><strong>Settings</strong> are saved to your <a href="../config/">config file</a>, and your comments stay. Press Enter to save a typed value, or Escape to drop it. If the file is read-only, for example because home-manager writes it, the window says so.</li>
+<li>Without a mouse, use Tab, the arrow keys, Enter, Space and Escape. Ctrl+Q closes the window.</li>
+<li>What <strong>Start</strong> prints goes to <code>$XDG_RUNTIME_DIR/hyprvein/log</code>. The login service logs to the journal.</li>
+</ul>
+<p>The window has no screen reader support, and no compose or dead keys. See the <a href="../design/gui/#known-limits">other limits</a>.</p>
 <h2 id="start-at-login">Start at login</h2>
 <p>The package installs a systemd user unit that runs <code>hyprvein service</code> when you log in. It does nothing until you turn it on:</p>
 <ol>
@@ -932,6 +1006,7 @@ hyprvein<span class="w"> </span>share<span class="w"> </span>left<span class="w"
 hyprvein [--config FILE] share [EDGE PEER_IP] [spin] [stats]
 hyprvein [--config FILE] service
 hyprvein [--config FILE] config
+hyprvein [--config FILE] gui
 hyprvein bench N [spin]
 </code></pre></div>
 <table>
@@ -961,6 +1036,10 @@ hyprvein bench N [spin]
 <tr>
 <td><code>config</code></td>
 <td>Check the config file and print the settings in use.</td>
+</tr>
+<tr>
+<td><code>gui</code></td>
+<td>Open <a href="#use-the-window">the window</a>.</td>
 </tr>
 <tr>
 <td><code>bench</code></td>

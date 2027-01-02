@@ -374,6 +374,8 @@
       
         
       
+        
+      
     
     
     
@@ -591,6 +593,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="gui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -694,6 +724,7 @@
 <p><strong>Straight to Hyprland.</strong> hyprvein uses Hyprland's own capture protocol, not the desktop portal. It <a href="wayland/">speaks Wayland itself</a>, without libwayland or libei, and works around <a href="hyprland/">some Hyprland behaviour</a>.</p>
 <p><strong>No Hyprland config.</strong> hyprvein spots its hotkey, Ctrl+Super+Escape by default, among the captured keys. You don't need a bind for it. The key that completes it isn't sent to the other computer.</p>
 <p><strong>One plain config file.</strong> Settings are in <a href="config/">TOML</a>, where the XDG rules say.</p>
+<p><strong>An optional window.</strong> <a href="gui/"><code>hyprvein gui</code></a> is a separate process that works through the config file, so it adds nothing to the path of a motion.</p>
 <p><strong>Your layout.</strong> The virtual keyboard uses the layout from the receiving computer's Hyprland config.</p>
 <p><strong>Encryption in Blood.</strong> The cryptography comes from Blood's standard library. It is unaudited, and we took that risk knowingly. <a href="security/">Security</a> covers the keys, pairing, and known limits.</p>
 

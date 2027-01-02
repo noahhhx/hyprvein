@@ -16,7 +16,7 @@
         <link rel="prev" href="../hyprland/">
       
       
-        <link rel="next" href="../../changelog/">
+        <link rel="next" href="../gui/">
       
       
         
@@ -374,6 +374,8 @@
       
         
       
+        
+      
     
     
     
@@ -693,6 +695,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../gui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    The window
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -844,6 +874,10 @@
 <td>The session: every socket, and the event queue</td>
 </tr>
 <tr>
+<td><code>src/conn.blood</code></td>
+<td>One Wayland client connection: its socket, buffers, descriptors and objects</td>
+</tr>
+<tr>
 <td><code>src/wayland.blood</code></td>
 <td>The Wayland wire format</td>
 </tr>
@@ -858,6 +892,10 @@
 <tr>
 <td><code>src/pairing.blood</code></td>
 <td>Pairing</td>
+</tr>
+<tr>
+<td><code>src/gui/window.blood</code></td>
+<td><a href="../gui/">The GUI's window</a>, on a connection of its own</td>
 </tr>
 <tr>
 <td><code>src/noise.blood</code></td>
@@ -883,6 +921,10 @@
 <tr>
 <td><code>wayland.xml</code></td>
 <td>Wayland 1.26</td>
+</tr>
+<tr>
+<td><code>xdg-shell</code>, <code>xdg-decoration</code>, <code>viewporter</code>, <code>fractional-scale</code>, <code>cursor-shape</code></td>
+<td>wayland-protocols 1.50</td>
 </tr>
 <tr>
 <td><code>hyprland-input-capture-v1.xml</code></td>
@@ -962,13 +1004,13 @@
         
         
           
-          <a href="../../changelog/" class="md-footer__link md-footer__link--next" aria-label="Next: Changelog">
+          <a href="../gui/" class="md-footer__link md-footer__link--next" aria-label="Next: The window">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                Changelog
+                The window
               </div>
             </div>
             <div class="md-footer__button md-icon">
