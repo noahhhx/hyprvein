@@ -1,0 +1,96 @@
+namespace hyprvein.gui
+
+priv const WHITE: u32 = 0xFFFFFF
+
+priv fn written(text: str, size: i32, weight: Weight) -> Canvas {
+    let s = Scene.new()
+    s.reset(200, 90, 0)
+    s.text(20, 60, text, size, weight, WHITE)
+    let c = Canvas.new()
+    c.paint(s, [])
+    c
+}
+
+priv fn inked(c: Canvas) -> Rect {
+    let px = c.pixels()
+    let (left, top, right, bottom) = (200i32, 90i32, 0i32, 0i32)
+    for y in 0i32..90 {
+        for x in 0i32..200 {
+            if px[(y * 200 + x).to_u64()] != 0 {
+                left = std.num.min(left, x)
+                top = std.num.min(top, y)
+                right = std.num.max(right, x + 1)
+                bottom = std.num.max(bottom, y + 1)
+            }
+        }
+    }
+    if right == 0 { Rect {} } else { Rect { x: left, y: top, w: right - left, h: bottom - top } }
+}
+
+priv fn ink(c: Canvas) -> u64 {
+    let sum: u64 = 0
+    for p in c.pixels() {
+        sum += (p & 0xFF).to_u64()
+    }
+    sum
+}
+
+test "every character the interface uses has a glyph of its own" {
+    let missing = written("\u{4e2d}", 16, .Regular)
+    let text = "!\"#$$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·µ–…×←→↑↓✓"
+    for ch in text.chars() {
+        let one = ""
+        one.push_char(ch)
+        for weight in [Weight.Regular, Weight.SemiBold] {
+            let c = written(one, 16, weight)
+            assert ink(c) > 0
+            assert !c.pixels().eq(missing.pixels())
+        }
+    }
+    assert ink(written(" ", 16, .Regular)) == 0
+}
+
+test "a character without a glyph draws the same box, whichever it is" {
+    let c = written("\u{4e2d}", 16, .Regular)
+    assert ink(c) > 0
+    assert c.pixels().eq(written("\u{1f600}", 16, .Regular).pixels())
+    assert c.pixels().eq(written("\t", 16, .Regular).pixels())
+}
+
+test "text stays inside its width and its line" {
+    for size in [9i32, 13, 20, 26] {
+        let text = "Ag|{}j_Wy"
+        let box = inked(written(text, size, .SemiBold))
+        assert box.x >= 20 && box.x + box.w <= 20 + text_width(text, size)
+        assert box.y >= 60 - line_height(size) && box.y + box.h <= 60 + (line_height(size) + 3) / 4
+    }
+}
+
+test "characters are one advance apart, whatever bytes they take" {
+    assert advance(13) == 8 && advance(26) == 16
+    assert text_width("a…✓b", 13) == 4 * advance(13)
+    assert text_width("", 13) == 0
+    let first = inked(written("I", 20, .Regular))
+    let third = inked(written("  I", 20, .Regular))
+    assert third == Rect { x: first.x + 2 * advance(20), ..first }
+}
+
+test "the baseline helper centres capitals in a box" {
+    for (size, height) in [(13i32, 28i32), (13, 21), (26, 40)] {
+        let s = Scene.new()
+        s.reset(200, 90, 0)
+        s.text(20, 10 + baseline(size, height), "HEH", size, .Regular, WHITE)
+        let c = Canvas.new()
+        c.paint(s, [])
+        let box = inked(c)
+        let above = box.y - 10
+        let below = 10 + height - (box.y + box.h)
+        assert std.num.max(above, below) - std.num.min(above, below) <= 1
+    }
+}
+
+test "semibold is heavier than regular, and size grows the text" {
+    assert ink(written("hyprvein", 13, .SemiBold)) > ink(written("hyprvein", 13, .Regular))
+    assert ink(written("hyprvein", 26, .Regular)) > 2 * ink(written("hyprvein", 13, .Regular))
+    assert ink(written("hyprvein", 0, .Regular)) == 0
+}

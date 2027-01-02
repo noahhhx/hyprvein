@@ -1,0 +1,421 @@
+/// The GUI's renderer. Coordinates are physical pixels, colours 0xRRGGBB.
+namespace hyprvein.gui
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+}
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0 || r.h <= 0 }
+
+priv fn meet(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let w = std.num.min(a.x + a.w, b.x + b.w) - x
+    let h = std.num.min(a.y + a.h, b.y + b.h) - y
+    if w <= 0 || h <= 0 { Rect {} } else { Rect { x, y, w, h } }
+}
+
+priv fn join(a: Rect, b: Rect) -> Rect {
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    let w = std.num.max(a.x + a.w, b.x + b.w) - x
+    let h = std.num.max(a.y + a.h, b.y + b.h) - y
+    Rect { x, y, w, h }
+}
+
+priv fn area(r: Rect) -> i64 { r.w.to_i64() * r.h.to_i64() }
+
+@derive(Copy, Eq)
+priv enum Kind {
+    Fill { radius: i32 }
+    Border { radius: i32, width: i32, to: u32 }
+    Text { x: i32, y: i32, size: i32, weight: Weight }
+    Drop { right: u32 }
+}
+
+@derive(Copy)
+priv struct Op {
+    kind: Kind
+    rect: Rect
+    seen: Rect
+    color: u32
+    start: u32 = 0
+    len: u32 = 0
+}
+
+pub struct Scene {
+    width: i32
+    height: i32
+    background: u32
+    ops: Vec<Op>
+    text: std.bytes.Bytes
+    clips: Vec<Rect>
+}
+
+pub fn Scene.new() -> Scene {
+    Scene { width: 0, height: 0, background: 0, ops: [], text: std.bytes.Bytes.new(), clips: [] }
+}
+
+pub fn Scene.reset(mut s: Scene, width: i32, height: i32, background: u32) {
+    s.width = std.num.max(width, 0)
+    s.height = std.num.max(height, 0)
+    s.background = background
+    s.ops.clear()
+    s.text.clear()
+    s.clips.clear()
+}
+
+priv fn Scene.bounds(s: Scene) -> Rect { Rect { x: 0, y: 0, w: s.width, h: s.height } }
+
+priv fn Scene.clip(s: Scene) -> Rect {
+    if s.clips.is_empty() { s.bounds() } else { s.clips[s.clips.len() - 1] }
+}
+
+pub fn Scene.push_clip(mut s: Scene, r: Rect) {
+    let clip = meet(s.clip(), r)
+    s.clips.push(clip)
+}
+
+pub fn Scene.pop_clip(mut s: Scene) {
+    let n = s.clips.len()
+    if n > 0 { s.clips.truncate(n - 1) }
+}
+
+priv fn Scene.add(mut s: Scene, kind: Kind, rect: Rect, color: u32) {
+    let seen = meet(rect, s.clip())
+    if !seen.is_empty() { s.ops.push(Op { kind, rect, seen, color }) }
+}
+
+pub fn Scene.fill(mut s: Scene, r: Rect, radius: i32, color: u32) { s.add(.Fill { radius }, r, color) }
+
+pub fn Scene.border(mut s: Scene, r: Rect, radius: i32, width: i32, color: u32) {
+    s.gradient_border(r, radius, width, color, color)
+}
+
+pub fn Scene.gradient_border(mut s: Scene, r: Rect, radius: i32, width: i32, from: u32, to: u32) {
+    if width > 0 { s.add(.Border { radius, width, to }, r, from) }
+}
+
+pub fn Scene.text(mut s: Scene, x: i32, baseline_y: i32, text: str, size: i32, weight: Weight, color: u32) {
+    let bytes: [u8] = text
+    let rect = text_ink(x, baseline_y, size, char_count(bytes))
+    let seen = meet(rect, s.clip())
+    if seen.is_empty() { return }
+    let start = s.text.len().to_u32()
+    s.text.push_bytes(bytes)
+    let kind: Kind = .Text { x, y: baseline_y, size, weight }
+    s.ops.push(Op { kind, rect, seen, color, start, len: bytes.len().to_u32() })
+}
+
+priv fn Scene.run(s: Scene, op: Op) -> [u8] from { s } {
+    s.text.view_of()[op.start.to_u64()..(op.start + op.len).to_u64()]
+}
+
+pub fn Scene.drop(mut s: Scene, x: i32, y: i32, size: i32, left: u32, right: u32) {
+    if size > 0 { s.add(.Drop { right }, Rect { x, y, w: size, h: size }, left) }
+}
+
+const DAMAGE_RECTS: u64 = 8
+
+pub struct Damage {
+    slots: [Rect; 8]
+    len: u64
+}
+
+pub fn Damage.rects(d: Damage) -> [Rect] from { d } { d.slots[0..d.len] }
+
+priv fn Damage.add(mut d: Damage, r: Rect) {
+    if r.is_empty() { return }
+    let grown = r
+    loop (i: u64 = 0) {
+        if i >= d.len { break }
+        let both = join(d.slots[i], grown)
+        if area(both) <= area(d.slots[i]) + area(grown) {
+            grown = both
+            d.len -= 1
+            d.slots[i] = d.slots[d.len]
+            continue(0)
+        }
+        continue(i + 1)
+    }
+    if d.len == DAMAGE_RECTS {
+        let best: u64 = 0
+        let cost = std.i64.MAX
+        for i in 0..d.len {
+            let more = area(join(d.slots[i], grown)) - area(d.slots[i])
+            if more < cost {
+                best = i
+                cost = more
+            }
+        }
+        d.slots[best] = join(d.slots[best], grown)
+        return
+    }
+    d.slots[d.len] = grown
+    d.len += 1
+}
+
+priv fn same(a: Scene, i: u64, b: Scene, j: u64) -> bool {
+    let p = a.ops[i]
+    let q = b.ops[j]
+    if p.kind != q.kind || p.seen != q.seen || p.rect != q.rect || p.color != q.color || p.len != q.len {
+        return false
+    }
+    a.run(p).eq(b.run(q))
+}
+
+priv const RESYNC: u64 = 16
+
+// Ops must be paired in order: then the unpaired ones hold every pixel that can differ.
+pub fn damage(old: Scene, new: Scene) -> Damage {
+    let d = Damage { slots: [Rect {}; 8], len: 0 }
+    if old.width != new.width || old.height != new.height || old.background != new.background {
+        d.add(new.bounds())
+        return d
+    }
+    let n = old.ops.len()
+    let m = new.ops.len()
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < n && j < m {
+        if same(old, i, new, j) {
+            i += 1
+            j += 1
+            continue
+        }
+        let found = for k in 1..=RESYNC {
+            if j + k < m && same(old, i, new, j + k) {
+                for at in j..j + k {
+                    d.add(new.ops[at].seen)
+                }
+                j += k
+                break true
+            }
+            if i + k < n && same(old, i + k, new, j) {
+                for at in i..i + k {
+                    d.add(old.ops[at].seen)
+                }
+                i += k
+                break true
+            }
+        } else {
+            false
+        }
+        if !found {
+            d.add(old.ops[i].seen)
+            d.add(new.ops[j].seen)
+            i += 1
+            j += 1
+        }
+    }
+    for at in i..n {
+        d.add(old.ops[at].seen)
+    }
+    for at in j..m {
+        d.add(new.ops[at].seen)
+    }
+    d
+}
+
+/// XRGB8888, the stride is the scene's width.
+pub struct Canvas {
+    width: i32
+    height: i32
+    pixels: Vec<u32>
+    cache: Cache
+}
+
+pub fn Canvas.new() -> Canvas { Canvas { width: 0, height: 0, pixels: [], cache: Cache.new() } }
+
+pub fn Canvas.pixels(c: Canvas) -> [u32] from { c } { c.pixels.view_of() }
+
+/// A canvas of another size than `s` is resized and painted whole, whatever `rects` says.
+pub fn Canvas.paint(mut c: Canvas, s: Scene, rects: [Rect]) {
+    if c.width != s.width || c.height != s.height {
+        c.width = s.width
+        c.height = s.height
+        let n = (s.width.to_i64() * s.height.to_i64()).to_u64()
+        c.pixels.truncate(n)
+        c.pixels.reserve(n - c.pixels.len())
+        while c.pixels.len() < n {
+            c.pixels.push(0)
+        }
+        c.repaint(s, s.bounds())
+        return
+    }
+    for r in rects {
+        c.repaint(s, meet(r, s.bounds()))
+    }
+}
+
+priv fn Canvas.repaint(mut c: Canvas, s: Scene, dirty: Rect) {
+    if dirty.is_empty() { return }
+    let stride = c.width
+    fill_rect(mut c.pixels.view_of_mut(), stride, dirty, s.background)
+    for op in s.ops {
+        let area = meet(op.seen, dirty)
+        if area.is_empty() { continue }
+        match op.kind {
+            .Fill(radius) => rounded(mut c.pixels.view_of_mut(), stride, area, op.rect, radius, op.color),
+            .Border { radius, width, to } => {
+                ring(mut c.pixels.view_of_mut(), stride, area, op.rect, radius, width, op.color, to)
+            },
+            .Text { x, y, size, weight } => {
+                let text = s.run(op)
+                let sheet = sheet_of(mut c.cache, weight, size)
+                let step = advance(size)
+                let pen = x
+                let at: u64 = 0
+                while at < text.len() {
+                    let ch = next_char(text, mut at)
+                    let g = glyph_of(mut c.cache, sheet, ch)
+                    let box = Rect { x: pen + g.x, y: y + g.y, w: g.w, h: g.h }
+                    let part = meet(box, area)
+                    if !part.is_empty() {
+                        let coverage = glyph_coverage(c.cache, sheet, g)
+                        blit(mut c.pixels.view_of_mut(), stride, part, coverage, box, op.color)
+                    }
+                    pen += step
+                }
+            },
+            .Drop(right) => {
+                let mask = logo_mask(mut c.cache, op.rect.w)
+                blit(mut c.pixels.view_of_mut(), stride, area, mask_half(c.cache, mask, 0), op.rect, op.color)
+                blit(mut c.pixels.view_of_mut(), stride, area, mask_half(c.cache, mask, 1), op.rect, right)
+            },
+        }
+    }
+}
+
+@inline
+priv fn mix(dst: u32, src: u32, a: u32) -> u32 {
+    let b = 255 - a
+    let rb = (src & 0xFF00FF) * a + (dst & 0xFF00FF) * b + 0x800080
+    let g = (src & 0x00FF00) * a + (dst & 0x00FF00) * b + 0x008000
+    (((rb + ((rb >> 8) & 0xFF00FF)) >> 8) & 0xFF00FF) | (((g + ((g >> 8) & 0x00FF00)) >> 8) & 0x00FF00)
+}
+
+priv fn row_at(stride: i32, x: i32, y: i32) -> u64 { (y.to_i64() * stride.to_i64() + x.to_i64()).to_u64() }
+
+priv fn fill_rect(mut px: [u32], stride: i32, r: Rect, color: u32) {
+    for y in r.y..r.y + r.h {
+        let from = row_at(stride, r.x, y)
+        std.slice.fill(mut px[from..from + r.w.to_u64()], color)
+    }
+}
+
+priv fn limit_radius(r: Rect, radius: i32) -> i32 {
+    std.num.clamp(radius, 0, std.num.max(std.num.min(r.w, r.h) / 2, 0))
+}
+
+priv fn inside(r: Rect, radius: i32, x: i32, y: i32) -> u32 {
+    let left = x - r.x
+    let top = y - r.y
+    if left < 0 || top < 0 || left >= r.w || top >= r.h { return 0 }
+    let across = std.num.min(left, r.w - 1 - left)
+    let down = std.num.min(top, r.h - 1 - top)
+    if across >= radius || down >= radius { return 255 }
+    let dx = (radius - across).to_f32() - 0.5
+    let dy = (radius - down).to_f32() - 0.5
+    let a = std.f32.clamp(radius.to_f32() + 0.5 - (dx * dx + dy * dy).sqrt(), 0.0, 1.0)
+    (a * 255.0 + 0.5).to_u32()
+}
+
+priv fn rounded(mut px: [u32], stride: i32, area: Rect, r: Rect, radius: i32, color: u32) {
+    let rad = limit_radius(r, radius)
+    let end = area.x + area.w
+    let left = std.num.clamp(r.x + rad, area.x, end)
+    let right = std.num.clamp(r.x + r.w - rad, left, end)
+    for y in area.y..area.y + area.h {
+        let line = row_at(stride, 0, y)
+        let corner = y < r.y + rad || y >= r.y + r.h - rad
+        let (from, to) = if corner { (left, right) } else { (area.x, end) }
+        std.slice.fill(mut px[line + from.to_u64()..line + to.to_u64()], color)
+        if !corner { continue }
+        for x in area.x..left {
+            let i = line + x.to_u64()
+            px[i] = mix(px[i], color, inside(r, rad, x, y))
+        }
+        for x in right..end {
+            let i = line + x.to_u64()
+            px[i] = mix(px[i], color, inside(r, rad, x, y))
+        }
+    }
+}
+
+priv fn shade(r: Rect, from: u32, to: u32, x: i32, y: i32) -> u32 {
+    if from == to { return from }
+    let span = std.num.max(r.w + r.h - 2, 1)
+    let t = std.num.clamp(x - r.x + y - r.y, 0, span)
+    mix(from, to, (t * 255 / span).to_u32())
+}
+
+priv fn ring(
+    mut px: [u32],
+    stride: i32,
+    area: Rect,
+    r: Rect,
+    radius: i32,
+    width: i32,
+    from: u32,
+    to: u32,
+) {
+    let rad = limit_radius(r, radius)
+    let hole = Rect { x: r.x + width, y: r.y + width, w: r.w - 2 * width, h: r.h - 2 * width }
+    let hole_rad = limit_radius(hole, rad - width)
+    let edge = std.num.max(rad, width)
+    let end = area.x + area.w
+    for y in area.y..area.y + area.h {
+        let line = row_at(stride, 0, y)
+        let side = if y < r.y + edge || y >= r.y + r.h - edge { edge } else { width }
+        let left = std.num.clamp(r.x + std.num.min(side, r.w / 2), area.x, end)
+        let right = std.num.clamp(r.x + r.w - side, left, end)
+        for x in area.x..left {
+            let a = inside(r, rad, x, y) - inside(hole, hole_rad, x, y)
+            if a != 0 {
+                let i = line + x.to_u64()
+                px[i] = mix(px[i], shade(r, from, to, x, y), a)
+            }
+        }
+        for x in right..end {
+            let a = inside(r, rad, x, y) - inside(hole, hole_rad, x, y)
+            if a != 0 {
+                let i = line + x.to_u64()
+                px[i] = mix(px[i], shade(r, from, to, x, y), a)
+            }
+        }
+        if y >= hole.y && y < hole.y + hole.h { continue }
+        if from == to {
+            std.slice.fill(mut px[line + left.to_u64()..line + right.to_u64()], from)
+        } else {
+            for x in left..right {
+                px[line + x.to_u64()] = shade(r, from, to, x, y)
+            }
+        }
+    }
+}
+
+priv fn blit(mut px: [u32], stride: i32, area: Rect, coverage: [u8], from: Rect, color: u32) {
+    let width = area.w.to_u64()
+    for y in area.y..area.y + area.h {
+        let at = row_at(from.w, area.x - from.x, y - from.y)
+        let src = coverage[at..at + width]
+        let start = row_at(stride, area.x, y)
+        blend_row(mut px[start..start + width], src, color)
+    }
+}
+
+priv fn blend_row(mut dst: [u32], coverage: [u8], color: u32) {
+    for i in 0..dst.len() {
+        let a = coverage[i].to_u32()
+        if a == 255 {
+            dst[i] = color
+        } else if a != 0 {
+            dst[i] = mix(dst[i], color, a)
+        }
+    }
+}

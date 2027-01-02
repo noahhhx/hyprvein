@@ -1,0 +1,343 @@
+/// Text metrics, and 8-bit coverage of glyphs and of the logo drop, kept by size.
+namespace hyprvein.gui
+
+@derive(Copy, Eq, Show)
+pub enum Weight {
+    Regular
+    SemiBold
+}
+
+pub fn advance(size: i32) -> i32 { pixels(ADVANCE, size) }
+
+pub fn text_width(text: str, size: i32) -> i32 {
+    let bytes: [u8] = text
+    char_count(bytes).to_i32() * advance(size)
+}
+
+pub fn line_height(size: i32) -> i32 { ((ASCENT + DESCENT) * size + UNITS_PER_EM - 1) / UNITS_PER_EM }
+
+/// From the top of a box `height` tall to the baseline that centres capitals in it.
+pub fn baseline(size: i32, height: i32) -> i32 { (height + pixels(CAP_HEIGHT, size)) / 2 }
+
+priv fn pixels(units: i32, size: i32) -> i32 { (units * size + UNITS_PER_EM / 2) / UNITS_PER_EM }
+
+priv fn char_count(text: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in text {
+        if (b & 0xC0) != 0x80 { n += 1 }
+    }
+    n
+}
+
+priv fn next_char(text: [u8], mut at: u64) -> u32 {
+    let lead = text[at].to_u32()
+    at += 1
+    if lead < 0x80 { return lead }
+    let ch = if lead < 0xE0 { lead & 0x1F } else if lead < 0xF0 { lead & 0x0F } else { lead & 0x07 }
+    while at < text.len() && (text[at] & 0xC0) == 0x80 {
+        ch = (ch << 6) | (text[at].to_u32() & 0x3F)
+        at += 1
+    }
+    ch
+}
+
+priv fn stretch(size: i32) -> f32 { advance(size).to_f32() / ADVANCE.to_f32() }
+
+// The font has no hinting: putting the x-height and capital height on whole pixels keeps it sharp.
+priv fn rise(units: f32, size: i32) -> f32 {
+    let scale = size.to_f32() / UNITS_PER_EM.to_f32()
+    let x = X_HEIGHT.to_f32()
+    let cap = CAP_HEIGHT.to_f32()
+    let x_px = pixels(X_HEIGHT, size).to_f32()
+    let cap_px = pixels(CAP_HEIGHT, size).to_f32()
+    if units <= 0.0 { return units * scale }
+    if units <= x { return units * x_px / x }
+    if units <= cap { return x_px + (units - x) * (cap_px - x_px) / (cap - x) }
+    cap_px + (units - cap) * scale
+}
+
+priv fn text_ink(x: i32, y: i32, size: i32, chars: u64) -> Rect {
+    if chars == 0 || size <= 0 { return Rect {} }
+    let scale = stretch(size)
+    let left = floor(X_MIN.to_f32() * scale)
+    let right = (chars.to_i32() - 1) * advance(size) + ceil(X_MAX.to_f32() * scale)
+    let above = ceil(rise(Y_MAX.to_f32(), size))
+    let below = ceil(-rise(Y_MIN.to_f32(), size))
+    Rect { x: x + left, y: y - above, w: right - left, h: above + below }
+}
+
+priv fn floor(x: f32) -> i32 { std.f32.floor(x).to_i32() }
+
+priv fn ceil(x: f32) -> i32 { std.f32.ceil(x).to_i32() }
+
+@derive(Copy)
+pub struct Glyph {
+    pub at: u64 = 0
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+    ready: bool = false
+}
+
+priv struct Sheet {
+    weight: Weight
+    size: i32
+    glyphs: Vec<Glyph>
+    coverage: Vec<u8>
+}
+
+priv struct Mask {
+    size: i32
+    coverage: Vec<u8>
+}
+
+pub struct Cache {
+    sheets: Vec<Sheet>
+    masks: Vec<Mask>
+    raster: Raster
+    scratch: text.font.Scratch
+}
+
+pub fn Cache.new() -> Cache {
+    Cache { sheets: [], masks: [], raster: Raster {}, scratch: text.font.Scratch.new() }
+}
+
+priv const ASCII_SLOTS: u64 = 95
+
+priv fn slot(ch: u32) -> u64 {
+    if ch >= 32 && ch < 127 { return (ch - 32).to_u64() }
+    for i in 0..EXTRA_CHARS.len() {
+        if EXTRA_CHARS[i] == ch { return ASCII_SLOTS + i }
+    }
+    ASCII_SLOTS + EXTRA_CHARS.len()
+}
+
+priv fn sheet_of(mut c: Cache, weight: Weight, size: i32) -> u64 {
+    for i in 0..c.sheets.len() {
+        if c.sheets[i].size == size && c.sheets[i].weight == weight { return i }
+    }
+    let glyphs = Vec.filled(ASCII_SLOTS + EXTRA_CHARS.len() + 1, Glyph {})
+    c.sheets.push(Sheet { weight, size, glyphs, coverage: [] })
+    c.sheets.len() - 1
+}
+
+priv fn glyph_of(mut c: Cache, sheet: u64, ch: u32) -> Glyph {
+    let at = slot(ch)
+    let known = c.sheets[sheet].glyphs[at]
+    if known.ready { return known }
+    let made = try {
+        render(mut c, sheet, ch)?
+    } catch {
+        text.font.Error { .. } => Glyph { ready: true }
+    }
+    c.sheets[sheet].glyphs[at] = made
+    made
+}
+
+priv fn glyph_coverage(c: Cache, sheet: u64, g: Glyph) -> [u8] from { c } {
+    c.sheets[sheet].coverage.view_of()[g.at..g.at + (g.w * g.h).to_u64()]
+}
+
+priv fn render(mut c: Cache, sheet: u64, ch: u32) -> Glyph fails { text.font.Error } {
+    let size = c.sheets[sheet].size
+    let face = if c.sheets[sheet].weight == .Regular {
+        text.font.Face.from_bytes(REGULAR)?
+    } else {
+        text.font.Face.from_bytes(SEMIBOLD)?
+    }
+    let id = face.glyph_id(ch) ?? text.font.GlyphId.NOTDEF
+    let .Some(bounds) = face.glyph_bounds(id)? else { return Glyph { ready: true } }
+    let left = floor(bounds.x_min.to_i32().to_f32() * stretch(size))
+    let right = ceil(bounds.x_max.to_i32().to_f32() * stretch(size))
+    let top = floor(-rise(bounds.y_max.to_i32().to_f32(), size))
+    let bottom = ceil(-rise(bounds.y_min.to_i32().to_f32(), size))
+    let g = Glyph {
+        at: c.sheets[sheet].coverage.len()
+        x: left
+        y: top
+        w: right - left
+        h: bottom - top
+        ready: true
+    }
+    c.raster.reset(g.w, g.h)
+    c.raster.size = size
+    c.raster.left = left.to_f32()
+    c.raster.top = top.to_f32()
+    face.outline_into(id, mut c.scratch, mut c.raster)?
+    c.raster.cover(mut c.sheets[sheet].coverage)
+    g
+}
+
+priv fn logo_mask(mut c: Cache, size: i32) -> u64 {
+    for i in 0..c.masks.len() {
+        if c.masks[i].size == size { return i }
+    }
+    let coverage: Vec<u8> = []
+    let k = size.to_f32() / 24.0
+    c.raster.reset(size, size)
+    c.raster.move_px(11.3 * k, 2.2 * k)
+    c.raster.cubic_px(9.0 * k, 5.6 * k, 4.8 * k, 10.6 * k, 4.8 * k, 15.1 * k)
+    c.raster.cubic_px(4.8427 * k, 18.7403 * k, 7.6687 * k, 21.7402 * k, 11.3 * k, 22.0 * k)
+    c.raster.close_px()
+    c.raster.cover(mut coverage)
+    c.raster.reset(size, size)
+    c.raster.move_px(12.7 * k, 2.2 * k)
+    c.raster.cubic_px(15.0 * k, 5.6 * k, 19.2 * k, 10.6 * k, 19.2 * k, 15.1 * k)
+    c.raster.cubic_px(19.1573 * k, 18.7403 * k, 16.3313 * k, 21.7402 * k, 12.7 * k, 22.0 * k)
+    c.raster.close_px()
+    c.raster.cover(mut coverage)
+    c.masks.push(Mask { size, coverage })
+    c.masks.len() - 1
+}
+
+priv fn mask_half(c: Cache, mask: u64, half: u64) -> [u8] from { c } {
+    let n = (c.masks[mask].size * c.masks[mask].size).to_u64()
+    c.masks[mask].coverage.view_of()[half * n..(half + 1) * n]
+}
+
+@derive(Default)
+priv struct Raster {
+    area: Vec<f32> = []
+    width: i32 = 0
+    height: i32 = 0
+    size: i32 = 0
+    left: f32 = 0.0
+    top: f32 = 0.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    start_x: f32 = 0.0
+    start_y: f32 = 0.0
+}
+
+// An edge on the right border writes up to two cells past the row.
+priv fn Raster.reset(mut r: Raster, width: i32, height: i32) {
+    r.width = width
+    r.height = height
+    r.area.clear()
+    for _ in 0..((width + 2) * height).to_u64() {
+        r.area.push(0.0)
+    }
+}
+
+priv fn Raster.cover(r: Raster, mut out: Vec<u8>) {
+    let stride = (r.width + 2).to_u64()
+    for row in 0..r.height.to_u64() {
+        let sum: f32 = 0.0
+        for col in 0..r.width.to_u64() {
+            sum += r.area[row * stride + col]
+            let a = std.f32.min(std.f32.abs(sum), 1.0)
+            out.push((a * 255.0 + 0.5).to_u8())
+        }
+    }
+}
+
+priv fn Raster.move_px(mut r: Raster, x: f32, y: f32) {
+    r.x = x
+    r.y = y
+    r.start_x = x
+    r.start_y = y
+}
+
+priv fn Raster.close_px(mut r: Raster) { r.line_px(r.start_x, r.start_y) }
+
+priv fn Raster.line_px(mut r: Raster, x: f32, y: f32) {
+    let (x0, y0) = (r.x, r.y)
+    r.x = x
+    r.y = y
+    if y0 == y { return }
+    let down = y0 < y
+    let dir: f32 = if down { 1.0 } else { -1.0 }
+    let top = if down { y0 } else { y }
+    let bottom = if down { y } else { y0 }
+    let dxdy = (x - x0) / (y - y0)
+    let at = if down { x0 } else { x }
+    if top < 0.0 { at -= top * dxdy }
+    let stride = (r.width + 2).to_u64()
+    let edge = r.width.to_f32()
+    let first = floor(std.f32.max(top, 0.0))
+    let last = std.num.min(r.height, ceil(bottom))
+    for row in first..last {
+        let line = row.to_u64() * stride
+        let dy = std.f32.min((row + 1).to_f32(), bottom) - std.f32.max(row.to_f32(), top)
+        let next = at + dxdy * dy
+        let d = dy * dir
+        let lo = std.f32.clamp(std.f32.min(at, next), 0.0, edge)
+        let hi = std.f32.clamp(std.f32.max(at, next), 0.0, edge)
+        let lo_floor = std.f32.floor(lo)
+        let first_cell = line + lo_floor.to_u64()
+        let cells = ceil(hi) - lo_floor.to_i32()
+        if cells <= 1 {
+            let mid = 0.5 * (lo + hi) - lo_floor
+            r.area[first_cell] += d - d * mid
+            r.area[first_cell + 1] += d * mid
+        } else {
+            let s = 1.0 / (hi - lo)
+            let head = lo - lo_floor
+            let a0 = 0.5 * s * (1.0 - head) * (1.0 - head)
+            let tail = hi - std.f32.ceil(hi) + 1.0
+            let am = 0.5 * s * tail * tail
+            r.area[first_cell] += d * a0
+            if cells == 2 {
+                r.area[first_cell + 1] += d * (1.0 - a0 - am)
+            } else {
+                let a1 = s * (1.5 - head)
+                r.area[first_cell + 1] += d * (a1 - a0)
+                for i in 2..(cells - 1).to_u64() {
+                    r.area[first_cell + i] += d * s
+                }
+                let a2 = a1 + (cells - 3).to_f32() * s
+                r.area[first_cell + (cells - 1).to_u64()] += d * (1.0 - a2 - am)
+            }
+            r.area[first_cell + cells.to_u64()] += d * am
+        }
+        at = next
+    }
+}
+
+priv fn steps(dx: f32, dy: f32) -> u64 { 1 + (3.0 * (dx * dx + dy * dy)).sqrt().sqrt().to_u64() }
+
+priv fn Raster.quad_px(mut r: Raster, cx: f32, cy: f32, x: f32, y: f32) {
+    let (x0, y0) = (r.x, r.y)
+    let n = steps(x0 - 2.0 * cx + x, y0 - 2.0 * cy + y)
+    for i in 1..n {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        r.line_px(u * u * x0 + 2.0 * u * t * cx + t * t * x, u * u * y0 + 2.0 * u * t * cy + t * t * y)
+    }
+    r.line_px(x, y)
+}
+
+priv fn Raster.cubic_px(mut r: Raster, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+    let (x0, y0) = (r.x, r.y)
+    let far_x = std.f32.max(std.f32.abs(x0 - 2.0 * ax + bx), std.f32.abs(ax - 2.0 * bx + x))
+    let far_y = std.f32.max(std.f32.abs(y0 - 2.0 * ay + by), std.f32.abs(ay - 2.0 * by + y))
+    let n = steps(3.0 * far_x, 3.0 * far_y)
+    for i in 1..n {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        r.line_px(a * x0 + b * ax + c * bx + d * x, a * y0 + b * ay + c * by + d * y)
+    }
+    r.line_px(x, y)
+}
+
+priv fn Raster.px(r: Raster, x: f32) -> f32 { x * stretch(r.size) - r.left }
+
+priv fn Raster.py(r: Raster, y: f32) -> f32 { -rise(y, r.size) - r.top }
+
+impl text.font.OutlineSink for Raster {
+    fn move_to(mut r: Raster, x: f32, y: f32) { r.move_px(r.px(x), r.py(y)) }
+
+    fn line_to(mut r: Raster, x: f32, y: f32) { r.line_px(r.px(x), r.py(y)) }
+
+    fn quad_to(mut r: Raster, cx: f32, cy: f32, x: f32, y: f32) {
+        r.quad_px(r.px(cx), r.py(cy), r.px(x), r.py(y))
+    }
+
+    fn cubic_to(mut r: Raster, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        r.cubic_px(r.px(ax), r.py(ay), r.px(bx), r.py(by), r.px(x), r.py(y))
+    }
+
+    fn close(mut r: Raster) { r.close_px() }
+}
