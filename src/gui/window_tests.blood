@@ -1,0 +1,512 @@
+namespace hyprvein.gui
+
+const RED: u32 = 0xff0000
+const GREEN: u32 = 0x00ff00
+const BLUE: u32 = 0x0000ff
+
+// The ids the window gives its objects, which follow the order the globals are announced in.
+const REGISTRY: u32 = 2
+const HELLO: u32 = 3
+const SEAT: u32 = 7
+const SURFACE: u32 = 13
+const VIEWPORT: u32 = 14
+const FRACTIONAL: u32 = 15
+const XDG: u32 = 16
+const TOPLEVEL: u32 = 17
+const DEVICE: u32 = 20
+const MOUSE: u32 = 21
+const SHAPER: u32 = 22
+const KEYS: u32 = 23
+const OFFER: u32 = 0xff00_0000
+
+priv struct Compositor {
+    conn: hyprvein.conn.Conn
+    read_to: u64 = 0
+}
+
+@derive(Eq, Show)
+priv struct Sent {
+    id: u32
+    opcode: u32
+    args: Vec<u32>
+}
+
+priv fn Compositor.global(mut d: Compositor, name: u32, interface: str) {
+    let at = hyprvein.wayland.begin(mut d.conn.tx, REGISTRY, hyprvein.wayland.REGISTRY_GLOBAL)
+    d.conn.tx.push_u32_le(name)
+    hyprvein.words.string(mut d.conn.tx, std.bytes.of_str(interface))
+    d.conn.tx.push_u32_le(9)
+    hyprvein.wayland.finish(mut d.conn.tx, at)
+}
+
+priv fn Compositor.send(mut d: Compositor, id: u32, opcode: u32, args: [u32]) needs { hyprvein.native.Os } {
+    d.conn.req(id, opcode, args)
+    assert d.conn.flush()
+}
+
+priv fn Compositor.sent(mut d: Compositor) -> Vec<Sent> needs { hyprvein.native.Os } {
+    for _ in 0..4 { assert d.conn.read() }
+    let out: Vec<Sent> = []
+    while hyprvein.wayland.peek(d.conn.data(), d.read_to, d.conn.data().len()) is .Msg(h) {
+        let args: Vec<u32> = []
+        for i in 0..(h.size - 8) / 4 { args.push(std.bytes.load_u32_le(d.conn.data(), d.read_to + 8 + 4 * i)) }
+        out.push(Sent { id: h.id, opcode: h.opcode, args })
+        d.read_to += h.size
+    }
+    out
+}
+
+priv fn asked(all: Vec<Sent>, id: u32, opcode: u32) -> Option<Vec<u32>> {
+    for s in all {
+        if s.id == id && s.opcode == opcode { return .Some(s.args.clone()) }
+    }
+    .None
+}
+
+priv fn plugged() -> (hyprvein.conn.Conn, Compositor) needs { hyprvein.native.Os, hyprvein.native.Wire } {
+    let fds: [i32; 2] = [-1; 2]
+    let _ = hyprvein.native.Wire.socketpair(1, 1 | 0o2000000, 0, mut fds) ?? -1
+    (hyprvein.conn.Conn.on(fds[0]) ?? hyprvein.conn.Conn.new(), Compositor { conn: hyprvein.conn.Conn.on(fds[1]) ?? hyprvein.conn.Conn.new() })
+}
+
+priv fn opened(width: u32, height: u32, scale120: u32) -> (Window, Compositor) needs { Os, hyprvein.native.Wire, std.sys.Stdio } {
+    let (ours, d) = plugged()
+    let globals = [
+        "wl_compositor", "wl_shm", "xdg_wm_base", "wl_seat", "wl_data_device_manager", "zxdg_decoration_manager_v1"
+        "wp_viewporter", "wp_fractional_scale_manager_v1", "wp_cursor_shape_manager_v1"
+    ]
+    for i in 0..globals.len() { d.global(i.to_u32() + 1, globals[i]) }
+    d.send(HELLO, hyprvein.wayland.CALLBACK_DONE, [0])
+    d.send(SEAT, hyprvein.wayland.SEAT_CAPABILITIES, [3])
+    d.send(FRACTIONAL, hyprvein.wayland.PREFERRED_FRACTIONAL_SCALE, [scale120])
+    d.send(TOPLEVEL, hyprvein.wayland.TOPLEVEL_CONFIGURE, [width, height, 0])
+    d.send(XDG, hyprvein.wayland.XDG_SURFACE_CONFIGURE, [77])
+    let assert .Some(w) = open_on(ours, "t", "hyprvein", 1, 1)
+    (w, d)
+}
+
+priv fn events(mut w: Window) -> Vec<Event> {
+    let out: Vec<Event> = []
+    while w.next() is .Some(ev) { out.push(ev) }
+    out
+}
+
+priv fn filled(width: u32, height: u32, color: u32) -> Vec<u32> { Vec.filled((width * height).to_u64(), color) }
+
+priv fn whole(width: i32, height: i32) -> [Rect; 1] { [Rect { w: width, h: height }] }
+
+priv fn seen(map: u64, count: u64) -> Vec<u32> needs { hyprvein.native.Os } {
+    let bytes: Vec<u8> = Vec.filled(count * 4, 0)
+    let _ = hyprvein.native.Sys.copy_in(mut bytes.items.slice_mut(0, count * 4), map, count * 4)
+    let out: Vec<u32> = []
+    for i in 0..count { out.push(std.bytes.load_u32_le(bytes.view_of(), i * 4)) }
+    out
+}
+
+priv fn mapped(mut d: Compositor, len: u64) -> u64 needs { hyprvein.native.Os } {
+    let assert .Some(fd) = d.conn.take_fd()
+    let map = hyprvein.native.Sys.mmap(0, len, 1, 1, fd, 0)
+    hyprvein.native.close_fd(fd)
+    map
+}
+
+priv fn attached(all: Vec<Sent>) -> u32 {
+    let assert .Some(args) = asked(all, SURFACE, hyprvein.wayland.SURFACE_ATTACH)
+    args[0]
+}
+
+test "a window comes up at the size and scale the compositor gives, named for its rules" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(400, 300, 180)
+        assert events(mut w) == [Event.Resize { width: 600, height: 450, scale120: 180 }]
+        let all = d.sent()
+        // "hyprvein", with its length and NUL, padded to words.
+        assert asked(all, TOPLEVEL, hyprvein.wayland.TOPLEVEL_SET_APP_ID) == .Some([9, 0x7270_7968, 0x6e69_6576, 0])
+        assert asked(all, SURFACE, hyprvein.wayland.SURFACE_COMMIT) == .Some([])
+        assert asked(all, SURFACE, hyprvein.wayland.SURFACE_ATTACH) == .None
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "the first frame is acknowledged, scaled, damaged whole and holds the pixels" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 180)
+        let _ = d.sent()
+        w.present(filled(6, 3, RED), 6, 3, [])
+        let all = d.sent()
+        assert asked(all, XDG, hyprvein.wayland.XDG_SURFACE_ACK_CONFIGURE) == .Some([77])
+        assert asked(all, VIEWPORT, hyprvein.wayland.VIEWPORT_SET_DESTINATION) == .Some([4, 2])
+        assert asked(all, SURFACE, hyprvein.wayland.SURFACE_DAMAGE_BUFFER) == .Some([0, 0, 6, 3])
+        assert seen(mapped(mut d, 72), 18) == filled(6, 3, RED)
+        w.present(filled(6, 3, RED), 6, 3, [])
+        assert d.sent().is_empty()
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "only damage is copied, never into a held buffer, and what waits goes out on release" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        let _ = d.sent()
+        w.present(filled(4, 2, RED), 4, 2, [])
+        let first = attached(d.sent())
+        let a = mapped(mut d, 32)
+        d.send(first, hyprvein.wayland.BUFFER_RELEASE, [])
+        w.dispatch()
+        let _ = events(mut w)
+
+        w.present(filled(4, 2, GREEN), 4, 2, [Rect { x: 1, y: 1, w: 1, h: 1 }])
+        assert attached(d.sent()) == first
+        assert seen(a, 8) == [RED, RED, RED, RED, RED, GREEN, RED, RED]
+
+        w.present(filled(4, 2, BLUE), 4, 2, [Rect { w: 1, h: 1 }])
+        let second = attached(d.sent())
+        let b = mapped(mut d, 32)
+        assert second != first && seen(b, 8) == filled(4, 2, BLUE)
+        assert seen(a, 8) == [RED, RED, RED, RED, RED, GREEN, RED, RED]
+
+        w.present(filled(4, 2, GREEN), 4, 2, [Rect { x: 3, w: 9, h: 1 }])
+        assert d.sent().is_empty()
+        assert seen(b, 8) == filled(4, 2, BLUE) && events(mut w) == []
+
+        d.send(first, hyprvein.wayland.BUFFER_RELEASE, [])
+        w.dispatch()
+        assert events(mut w) == [Event.Frame]
+        w.present(filled(4, 2, GREEN), 4, 2, [])
+        let all = d.sent()
+        assert attached(all) == first
+        assert asked(all, SURFACE, hyprvein.wayland.SURFACE_DAMAGE_BUFFER) == .Some([3, 0, 1, 1])
+        assert seen(a, 8) == [GREEN, RED, RED, GREEN, RED, GREEN, RED, RED]
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "a new size is acknowledged by its first frame, and a frame of the old size is ignored" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        w.present(filled(4, 2, RED), 4, 2, [])
+        let first = attached(d.sent())
+        d.send(first, hyprvein.wayland.BUFFER_RELEASE, [])
+        d.send(TOPLEVEL, hyprvein.wayland.TOPLEVEL_CONFIGURE, [6, 4, 0])
+        d.send(XDG, hyprvein.wayland.XDG_SURFACE_CONFIGURE, [78])
+        w.dispatch()
+        assert events(mut w) == [Event.Resize { width: 6, height: 4, scale120: 120 }]
+        w.present(filled(4, 2, RED), 4, 2, whole(4, 2))
+        assert d.sent().is_empty()
+        w.present(filled(6, 4, BLUE), 6, 4, [])
+        let all = d.sent()
+        assert asked(all, XDG, hyprvein.wayland.XDG_SURFACE_ACK_CONFIGURE) == .Some([78])
+        assert attached(all) != first
+        assert asked(all, SURFACE, hyprvein.wayland.SURFACE_DAMAGE_BUFFER) == .Some([0, 0, 6, 4])
+        // The pool grew in place, so the first mapping's descriptor still reaches it.
+        assert seen(mapped(mut d, 96), 24) == filled(6, 4, BLUE)
+        w.close()
+        d.conn.close()
+    }
+}
+
+priv fn resized_to(mut w: Window, mut d: Compositor, width: u32, height: u32) needs { Os, std.sys.Clock, std.sys.Stdio } {
+    d.send(TOPLEVEL, hyprvein.wayland.TOPLEVEL_CONFIGURE, [width, height, 0])
+    d.send(XDG, hyprvein.wayland.XDG_SURFACE_CONFIGURE, [80])
+    w.dispatch()
+}
+
+test "a buffer left over from an earlier size is written whole when that size returns" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        let _ = d.sent()
+        w.present(filled(4, 2, RED), 4, 2, [])
+        let first = attached(d.sent())
+        let _ = mapped(mut d, 32)
+        w.present(filled(4, 2, RED), 4, 2, whole(4, 2))
+        let second = attached(d.sent())
+        let b = mapped(mut d, 32)
+        d.send(first, hyprvein.wayland.BUFFER_RELEASE, [])
+        d.send(second, hyprvein.wayland.BUFFER_RELEASE, [])
+        resized_to(mut w, mut d, 6, 4)
+        w.present(filled(6, 4, BLUE), 6, 4, [])
+        let _ = d.sent()
+        resized_to(mut w, mut d, 4, 2)
+        w.present(filled(4, 2, GREEN), 4, 2, [])
+        assert attached(d.sent()) == second
+        assert seen(b, 8) == filled(4, 2, GREEN)
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "a size that went and came back while both buffers were held is acknowledged on release" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        let _ = d.sent()
+        w.present(filled(4, 2, RED), 4, 2, [])
+        let first = attached(d.sent())
+        w.present(filled(4, 2, RED), 4, 2, whole(4, 2))
+        let _ = d.sent()
+        resized_to(mut w, mut d, 6, 4)
+        resized_to(mut w, mut d, 4, 2)
+        let _ = events(mut w)
+        w.present(filled(4, 2, RED), 4, 2, [])
+        assert d.sent().is_empty()
+        d.send(first, hyprvein.wayland.BUFFER_RELEASE, [])
+        w.dispatch()
+        assert events(mut w) == [Event.Frame]
+        w.present(filled(4, 2, RED), 4, 2, [])
+        assert asked(d.sent(), XDG, hyprvein.wayland.XDG_SURFACE_ACK_CONFIGURE) == .Some([80])
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "a suspended window keeps its damage until it is seen again" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        w.present(filled(4, 2, RED), 4, 2, [])
+        let first = attached(d.sent())
+        d.send(first, hyprvein.wayland.BUFFER_RELEASE, [])
+        d.send(TOPLEVEL, hyprvein.wayland.TOPLEVEL_CONFIGURE, [4, 2, 4, hyprvein.wayland.SUSPENDED])
+        d.send(XDG, hyprvein.wayland.XDG_SURFACE_CONFIGURE, [78])
+        w.dispatch()
+        let _ = events(mut w)
+        let _ = d.sent()
+        w.present(filled(4, 2, GREEN), 4, 2, whole(4, 2))
+        assert d.sent().is_empty()
+        d.send(TOPLEVEL, hyprvein.wayland.TOPLEVEL_CONFIGURE, [4, 2, 0])
+        d.send(XDG, hyprvein.wayland.XDG_SURFACE_CONFIGURE, [79])
+        w.dispatch()
+        assert events(mut w) == [Event.Frame]
+        w.present(filled(4, 2, GREEN), 4, 2, [])
+        assert attached(d.sent()) == first
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "the pointer is reported in physical pixels, with scrolling summed by frame" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(400, 300, 180)
+        let _ = events(mut w)
+        let _ = d.sent()
+        w.cursor(.Text)
+        assert d.sent().is_empty()
+        d.send(MOUSE, hyprvein.wayland.POINTER_ENTER, [41, SURFACE, 10 * 256, 20 * 256])
+        d.send(MOUSE, hyprvein.wayland.POINTER_MOVED, [0, 30 * 256, 40 * 256])
+        d.send(MOUSE, hyprvein.wayland.POINTER_BUTTON_EVENT, [42, 0, 0x111, 1])
+        d.send(MOUSE, hyprvein.wayland.POINTER_AXIS_EVENT, [0, 0, 3 * 256])
+        d.send(MOUSE, hyprvein.wayland.POINTER_AXIS_EVENT, [0, 0, 5 * 256])
+        d.send(MOUSE, hyprvein.wayland.POINTER_AXIS_EVENT, [0, 1, 7 * 256])
+        d.send(MOUSE, hyprvein.wayland.POINTER_FRAME_EVENT, [])
+        d.send(MOUSE, hyprvein.wayland.POINTER_LEAVE, [43, SURFACE])
+        w.dispatch()
+        assert events(mut w) == [
+            Event.Motion { x: 45, y: 60 }
+            .Button { button: .Right, down: true }
+            .Scroll { dy: 12 }
+            .Leave
+        ]
+        assert asked(d.sent(), SHAPER, hyprvein.wayland.CURSOR_SET_SHAPE) == .Some([41, 9])
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "a ping is answered and a close is reported" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        let _ = events(mut w)
+        let _ = d.sent()
+        d.send(6, hyprvein.wayland.WM_PING, [9])
+        d.send(TOPLEVEL, hyprvein.wayland.TOPLEVEL_CLOSE, [])
+        w.dispatch()
+        assert events(mut w) == [Event.Close]
+        assert asked(d.sent(), 6, hyprvein.wayland.WM_PONG) == .Some([9])
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "a compositor that goes away ends the window without blocking" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        d.conn.close()
+        assert w.alive()
+        w.dispatch()
+        assert !w.alive()
+        w.present(filled(4, 2, RED), 4, 2, [])
+        w.dispatch()
+        w.close()
+    }
+}
+
+test "a compositor without what a window needs gives none, and says what is missing" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        provide { std.sys.Stdio.Capture } {
+            let (ours, d) = plugged()
+            d.global(1, "wl_compositor")
+            d.global(2, "wl_shm")
+            d.send(HELLO, hyprvein.wayland.CALLBACK_DONE, [0])
+            std.sys.Stdio.Capture.clear_stderr()
+            assert open_on(ours, "t", "t", 4, 2).is_none()
+            assert (std.sys.Stdio.Capture.stderr_text() ?? "").trim() == "hyprvein: compositor lacks xdg_wm_base"
+            d.conn.close()
+        }
+    }
+}
+
+priv fn pasting(mut w: Window, mut d: Compositor) -> i32 needs { Os, std.sys.Clock, std.sys.Stdio } {
+    d.send(DEVICE, 0, [OFFER])
+    d.send(DEVICE, hyprvein.wayland.DATA_DEVICE_SELECTION, [OFFER])
+    w.dispatch()
+    let _ = d.sent()
+    w.request_paste()
+    assert asked(d.sent(), OFFER, hyprvein.wayland.DATA_OFFER_RECEIVE).is_some()
+    let assert .Some(fd) = d.conn.take_fd()
+    fd
+}
+
+priv fn pasted(clip: [u8]) -> Vec<Event> needs { Os, hyprvein.native.Wire, std.sys.Clock, std.sys.Stdio } {
+    let (w, d) = opened(4, 2, 120)
+    let _ = events(mut w)
+    let fd = pasting(mut w, mut d)
+    let _ = std.os.Libc.write(fd, clip) ?? 0
+    hyprvein.native.close_fd(fd)
+    w.dispatch()
+    let out = events(mut w)
+    w.close()
+    d.conn.close()
+    out
+}
+
+test "a paste is the clipboard's text, cut to 4 KiB at a character, and nothing else" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        assert pasted(b"192.168.1.20") == [Event.Paste("192.168.1.20")]
+        assert pasted(b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00") == []
+        assert pasted(b"") == []
+        let long: Vec<u8> = Vec.filled(4095, 'a')
+        long.push(0xc3)
+        long.push(0xa9)
+        let got = pasted(long.view_of())
+        assert got.len() == 1
+        let assert .Paste(text) = got[0]
+        assert text.len() == 4095 && text.ends_with("aa")
+    }
+}
+
+test "a paste still arriving blocks nothing, and arrives once it ends" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        let _ = events(mut w)
+        let fd = pasting(mut w, mut d)
+        let _ = std.os.Libc.write(fd, b"half ") ?? 0
+        w.dispatch()
+        assert events(mut w) == []
+        let _ = std.os.Libc.write(fd, b"and half") ?? 0
+        hyprvein.native.close_fd(fd)
+        w.dispatch()
+        assert events(mut w) == [Event.Paste("half and half")]
+        w.close()
+        d.conn.close()
+    }
+}
+
+const TYPING_KEYMAP: str = """
+    xkb_keymap {
+        xkb_keycodes "t" { minimum = 8; maximum = 255; <RTRN> = 36; <LCTL> = 37; <AC01> = 38; <LFSH> = 50; };
+        xkb_types "t" {
+            type "ONE_LEVEL" { modifiers = none; level_name[Level1] = "Any"; };
+            type "TWO_LEVEL" { modifiers = Shift; map[Shift] = Level2; level_name[Level1] = "Base"; level_name[Level2] = "Shift"; };
+        };
+        xkb_compat "t" {
+            interpret Shift_L { action = SetMods(modifiers = Shift); };
+            interpret Control_L { action = SetMods(modifiers = Control); };
+        };
+        xkb_symbols "t" {
+            key <RTRN> { [ Return ] };
+            key <LCTL> { [ Control_L ] };
+            key <AC01> { type = "TWO_LEVEL", symbols[Group1] = [ a, A ] };
+            key <LFSH> { [ Shift_L ] };
+            modifier_map Shift { Shift_L };
+            modifier_map Control { Control_L };
+        };
+    };
+    """
+
+priv const ENTER: u32 = 28
+priv const A: u32 = 30
+priv const MS: u64 = 1_000_000
+
+priv fn keymap() -> (i32, u32) needs { std.sys.Env, std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let t = std.test.TempDir.new()?
+    defer std.test.TempDir.close_quiet(move t)
+    let path = t.join("keymap")?
+    let bytes = std.bytes.of_str(TYPING_KEYMAP)
+    bytes.push(0)
+    let size = bytes.len().to_u32()
+    std.sys.Fs.write(path, bytes)?
+    (std.os.into_raw(std.sys.Fs.open(path, .Read)?), size)
+}
+
+priv fn key(key: Key, text: str, ctrl: bool, shift: bool, repeat: bool) -> Event {
+    .Key { key, text: text.clone(), ctrl, shift, alt: false, super: false, repeat }
+}
+
+test "keys arrive as what they type, and a shortcut as its letter" {
+    provide { std.sys.Host, hyprvein.native.Wire, Os } {
+        let (w, d) = opened(4, 2, 120)
+        let _ = events(mut w)
+        let (fd, size) = keymap()?
+        d.conn.push_fd(fd)
+        d.send(KEYS, hyprvein.wayland.KEYMAP, [hyprvein.wayland.KEYMAP_XKB, size])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_ENTER, [1, SURFACE, 0])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_KEY_EVENT, [2, 0, A, 1])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_KEY_EVENT, [3, 0, A, 0])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_MODIFIERS_EVENT, [4, 1, 0, 0, 0])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_KEY_EVENT, [5, 0, A, 1])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_KEY_EVENT, [6, 0, A, 0])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_MODIFIERS_EVENT, [7, 4, 0, 0, 0])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_KEY_EVENT, [8, 0, A, 1])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_KEY_EVENT, [9, 0, A, 0])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_MODIFIERS_EVENT, [10, 0, 0, 0, 0])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_KEY_EVENT, [11, 0, ENTER, 1])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_KEY_EVENT, [12, 0, ENTER, 0])
+        d.send(KEYS, hyprvein.wayland.KEYBOARD_LEAVE, [13, SURFACE])
+        // A read stops after the bytes a descriptor came with, so the keys take a second one.
+        w.dispatch()
+        w.dispatch()
+        assert events(mut w) == [
+            Event.Focus(true)
+            key(.Char, "a", false, false, false)
+            key(.Char, "A", false, true, false)
+            key(.Char, "a", true, false, false)
+            key(.Enter, "", false, false, false)
+            .Focus(false)
+        ]
+        assert w.timeout() == -1
+        w.close()
+        d.conn.close()
+    }
+}
+
+test "a held key repeats at the compositor's rate, and only while it is held" {
+    provide { std.sys.Host, Os } {
+        let k = Keyboard { rate: 20, delay_ms: 300 }
+        let (fd, size) = keymap()?
+        k.load(hyprvein.wayland.KEYMAP_XKB, fd, size)
+        hyprvein.native.close_fd(fd)
+        assert k.wait_ms(0) == -1
+        assert k.press(A, true, 1000 * MS) == .Some(key(.Char, "a", false, false, false))
+        assert k.wait_ms(1000 * MS) == 300 && k.due(1299 * MS) == .None
+        assert k.due(1300 * MS) == .Some(key(.Char, "a", false, false, true))
+        assert k.wait_ms(1300 * MS) == 50
+        assert k.due(2300 * MS).is_some() && k.due(2300 * MS) == .None
+        let _ = k.press(A, false, 2310 * MS)
+        assert k.wait_ms(2310 * MS) == -1 && k.due(9000 * MS) == .None
+        k.rate = 0
+        let _ = k.press(A, true, 9000 * MS)
+        assert k.wait_ms(9000 * MS) == -1
+        k.forget()
+    }
+}
