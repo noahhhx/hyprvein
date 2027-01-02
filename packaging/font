@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Write src/gui/font.blood: IBM Plex Mono from the flake's nixpkgs, cut down to what the GUI draws.
+# The Open Font License reserves the name "Plex", so the subsets are named "Hyprvein Mono".
+# Usage: packaging/font
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+nixpkgs="(builtins.getFlake \"git+file://$root\").inputs.nixpkgs.legacyPackages.\${builtins.currentSystem}"
+fonts=$(nix build --inputs-from "$root" --no-link --print-out-paths nixpkgs#ibm-plex.mono)/share/fonts/truetype
+
+nix shell --impure --expr "$nixpkgs.python3.withPackages (p: [ p.fonttools ])" \
+  -c python3 -I - "$fonts" "$root/src/gui/font.blood" <<'PYTHON'
+import io
+import sys
+
+from fontTools import subset
+from fontTools.ttLib import TTFont
+
+fonts, out = sys.argv[1], sys.argv[2]
+extras = "·µ–…×←→↑↓✓"
+family = "Hyprvein Mono"
+weights = [("REGULAR", "Regular"), ("SEMIBOLD", "SemiBold")]
+
+
+def cut(style):
+    font = TTFont(f"{fonts}/IBMPlexMono-{style}.ttf", recalcTimestamp=False)
+    options = subset.Options()
+    options.hinting = False
+    options.layout_features = []
+    options.drop_tables += ["GDEF", "GPOS", "GSUB", "DSIG", "meta", "gasp"]
+    options.name_IDs = [0, 13, 14]
+    options.name_languages = [0x409]
+    options.glyph_names = False
+    options.notdef_outline = True
+    options.recalc_timestamp = False
+    subsetter = subset.Subsetter(options)
+    wanted = [*range(0x20, 0x7F), *map(ord, extras)]
+    missing = [hex(c) for c in wanted if c not in font.getBestCmap()]
+    if missing:
+        sys.exit(f"{style} has no glyph for {missing}")
+    subsetter.populate(unicodes=wanted)
+    subsetter.subset(font)
+    names = {1: family, 2: style, 4: f"{family} {style}", 6: f"HyprveinMono-{style}"}
+    for number, value in names.items():
+        font["name"].setName(value, number, 3, 1, 0x409)
+    bytes_ = io.BytesIO()
+    font.save(bytes_)
+    return TTFont(io.BytesIO(bytes_.getvalue())), bytes_.getvalue()
+
+
+def literal(data):
+    return "".join(f"\\x{byte:02x}" for byte in data)
+
+
+cuts = [(name, *cut(style)) for name, style in weights]
+faces = [face for _, face, _ in cuts]
+
+
+def same(read):
+    values = {read(face) for face in faces}
+    if len(values) != 1:
+        sys.exit(f"the weights disagree: {values}")
+    return values.pop()
+
+
+metrics = [
+    ("UNITS_PER_EM", same(lambda f: f["head"].unitsPerEm)),
+    ("ADVANCE", same(lambda f: {w for w, _ in f["hmtx"].metrics.values() if w}.pop())),
+    ("ASCENT", same(lambda f: f["hhea"].ascent)),
+    ("DESCENT", -same(lambda f: f["hhea"].descent)),
+    ("CAP_HEIGHT", same(lambda f: f["OS/2"].sCapHeight)),
+    ("X_HEIGHT", same(lambda f: f["OS/2"].sxHeight)),
+    ("X_MIN", min(f["head"].xMin for f in faces)),
+    ("Y_MIN", min(f["head"].yMin for f in faces)),
+    ("X_MAX", max(f["head"].xMax for f in faces)),
+    ("Y_MAX", max(f["head"].yMax for f in faces)),
+]
+
+lines = [
+    "/// Written by packaging/font: do not edit. Subsets of IBM Plex Mono, under font-license.txt.",
+    "namespace hyprvein.gui",
+    "",
+    *(f"priv const {name}: i32 = {value}" for name, value in metrics),
+    "",
+    f"priv const EXTRA_CHARS: [u32; {len(extras)}] = [{', '.join(str(ord(c)) for c in extras)}]",
+    "",
+    *(f'priv const {name}: [u8; {len(data)}] = b"{literal(data)}"' for name, _, data in cuts),
+    "",
+]
+with open(out, "w", encoding="utf-8") as file:
+    file.write("\n".join(lines))
+for name, _, data in cuts:
+    print(f"{name}: {len(data)} bytes")
+PYTHON

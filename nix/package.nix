@@ -39,7 +39,7 @@ let
     dontInstall = true;
     dontFixup = true;
     outputHashMode = "recursive";
-    outputHash = "sha256-JFLa6nhvLfiEXTfBWXEJneb2uMtZugDue4xpwiGHFqA=";
+    outputHash = "sha256-GYtbmpxWi/dGO24JJLUDG1mi8i7lWx9adblRLsPpaEI=";
   };
 in
 stdenv.mkDerivation {
