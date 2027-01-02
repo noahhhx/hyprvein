@@ -1,4 +1,4 @@
-/// `hyprvein pair PEER_IP`: the command loop around `pairing.Pairing`.
+/// Pairing over the network: `PairRun`, and `hyprvein pair PEER_IP` around it.
 namespace hyprvein
 
 /// Say it again this often until the other computer has heard.
@@ -40,58 +40,128 @@ priv fn read_line() -> Option<str> needs { std.sys.Stdio } fails { Failed } {
     }
 }
 
-/// Show `code`, then have the person type the code the other computer shows, which must be the same.
-/// Typing it, not agreeing to it, means a keypress made before the code appeared can never pair.
-priv fn confirm(peer: str, code: u32) needs { std.sys.Stdio } fails { Failed } {
-    say("code on this computer: ${pairing.show(code)}")?
-    std.sys.Stdio.write_out("Type the code $peer shows: ") catch { _ => fail Failed { why: "cannot write output" } }
-    let .Some(line) = read_line()? else { fail Failed { why: "not paired: nothing was saved" } }
-    if !pairing.matches(code, line.trim()) {
-        fail Failed { why: "the codes differ: someone may be interfering. Nothing was saved" }
-    }
+priv fn source_of(fd: i32) -> Option<std.sys.Ipv4Addr> needs { std.os.Libc } {
+    let addr = std.os.sockaddr_in(0, 0)
+    let len = std.os.SockLen { len: 16 }
+    let _ = std.os.Libc.getsockname(fd, mut addr, mut len) catch { std.os.Errno { .. } => return .None }
+    // Network byte order, so the first octet is the low byte.
+    let a = addr.addr
+    .Some(std.sys.Ipv4Addr.from_octets([(a & 0xff).to_u8(), ((a >> 8) & 0xff).to_u8(), ((a >> 16) & 0xff).to_u8(), (a >> 24).to_u8()]))
 }
 
-/// Pair with the computer at `peer`: run this on both, and type each the code the other shows.
-priv fn pair(ip: std.sys.Ipv4Addr, place: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failed } {
-    let peer = ip.text()
+pub fn local_toward(ip: std.sys.Ipv4Addr, port: u16) -> Option<std.sys.Ipv4Addr> needs { std.sys.Net, std.os.Libc } {
+    let fd = std.sys.Net.socket(.V4, .Datagram) catch { std.sys.IoError { .. } => return .None }
+    let routed = (try std.sys.Net.connect_fd(fd, .V4 { ip, port })).is_ok()
+    let raw = std.os.into_raw(move fd)
+    let found = if routed { source_of(raw) } else { .None }
+    std.sys.Net.close_quiet(std.os.from_raw(raw))
+    found
+}
+
+pub struct PairRun {
+    priv socket: i32 = -1
+    priv ip: std.sys.Ipv4Addr
+    priv place: str
+    priv run: pairing.Pairing
+    priv out: std.bytes.Bytes
+    priv buf: std.bytes.Bytes
+    priv next: u64 = 0
+    priv finished: Option<u64> = .None
+    priv ready: bool = false
+    replaces: bool
+}
+
+priv fn prepare(ip: std.sys.Ipv4Addr, place: str) -> PairRun needs { std.sys.Fs, std.sys.Random } fails { Failed } {
+    let secret = keys.private_key_or_new(place) catch { keys.Problem { why } => fail Failed { why } }
+    let nonce = std.sys.Random.bytes(32) catch { _ => fail Failed { why: "cannot get random bytes" } }
+    let run = pairing.Pairing.new(std.crypto.x25519_public(secret), pairing.key_of(nonce))
+    let before = keys.peer_key(place, ip) catch { keys.Problem { why } => fail Failed { why } }
+    PairRun { ip, place: place.clone(), run, out: std.bytes.Bytes.new(), buf: std.bytes.Bytes.with_capacity(2048), replaces: before.is_some() }
+}
+
+pub fn PairRun.open(ip: std.sys.Ipv4Addr, place: str, port: u16) -> PairRun needs { std.sys.Fs, std.sys.Net, std.sys.Random } fails { Failed } {
     keys.ensure_dir(place) catch { keys.Problem { why } => fail Failed { why } }
     // The socket first: with the port taken, pairing leaves no key behind.
     let fd = std.sys.Net.socket(.V4, .Datagram) catch { e => fail net(e, "cannot open a socket") }
-    defer std.sys.Net.close_quiet(move fd)
+    errdefer std.sys.Net.close_quiet(move fd)
     std.sys.Net.bind(fd, .V4 { ip: std.sys.Ipv4Addr.UNSPECIFIED, port }) catch {
         _ => fail Failed { why: "cannot use UDP port $port (is hyprvein already running?)" }
     }
     std.sys.Net.connect_fd(fd, .V4 { ip, port }) catch { e => fail net(e, "cannot reach") }
     std.sys.Net.set_nonblocking(fd, true) catch { e => fail net(e, "cannot set up the socket") }
-    let secret = keys.private_key_or_new(place) catch { keys.Problem { why } => fail Failed { why } }
-    let nonce = std.sys.Random.bytes(32) catch { _ => fail Failed { why: "cannot get random bytes" } }
-    let run = pairing.Pairing.new(std.crypto.x25519_public(secret), pairing.key_of(nonce))
+    let r = prepare(ip, place)?
+    r.socket = std.os.into_raw(move fd)
+    r
+}
 
-    let before = keys.peer_key(place, ip) catch { keys.Problem { why } => fail Failed { why } }
-    if before.is_some() {
+pub fn PairRun.fd(r: PairRun) -> i32 { if r.ready { -1 } else { r.socket } }
+
+pub fn PairRun.local(r: PairRun) -> Option<std.sys.Ipv4Addr> needs { std.os.Libc } { source_of(r.socket) }
+
+priv fn exchange(mut r: PairRun, fd: std.os.Fd, now_ns: u64) needs { std.sys.Net } fails { Failed } {
+    if now_ns >= r.next {
+        r.run.packet(mut r.out)
+        // Nobody listening yet is not a failure: the other side may still be starting.
+        std.sys.Net.send(fd, r.out) catch { std.sys.IoError { path, kind } => if !transient(kind) { fail net(std.sys.IoError { path, kind }, "cannot send") } }
+        r.next = now_ns + RESEND_NS
+    }
+    while next_datagram(fd, mut r.buf)? {
+        r.run.receive(r.buf) catch { pairing.Aborted { why } => fail Failed { why } }
+    }
+}
+
+priv fn code(r: PairRun) -> Option<u32> { if r.ready { r.run.code() } else { .None } }
+
+pub fn PairRun.step(mut r: PairRun, now_ns: u64) -> Option<u32> needs { std.sys.Net } fails { Failed } {
+    if !r.ready {
+        let fd = std.os.from_raw(r.socket)
+        let heard = try exchange(mut r, fd, now_ns)
+        let _ = std.os.into_raw(move fd)
+        heard?
+        if r.run.done() && r.finished.is_none() { r.finished = .Some(now_ns) }
+        if r.finished is .Some(t) && now_ns - t >= LINGER_NS { r.ready = true }
+    }
+    code(r)
+}
+
+pub fn PairRun.wait_ns(r: PairRun, now_ns: u64) -> Option<u64> {
+    if r.ready { return .None }
+    let due = if r.finished is .Some(t) { std.num.min(r.next, t + LINGER_NS) } else { r.next }
+    .Some(if due > now_ns { due - now_ns } else { 0 })
+}
+
+/// Typing it, not agreeing to it, means a keypress made before the code appeared can never pair.
+pub fn PairRun.save(r: PairRun, typed: str) needs { std.sys.Fs } fails { Failed } {
+    let (.Some(ours), .Some(theirs)) = (code(r), r.run.peer()) else { fail Failed { why: "not paired: nothing was saved" } }
+    if !pairing.matches(ours, typed.trim()) {
+        fail Failed { why: "the codes differ: someone may be interfering. Nothing was saved" }
+    }
+    keys.save_peer(r.place, r.ip, theirs) catch { keys.Problem { why } => fail Failed { why } }
+}
+
+pub fn PairRun.close(mut r: PairRun) needs { std.sys.Net } {
+    if r.socket >= 0 { std.sys.Net.close_quiet(std.os.from_raw(r.socket)) }
+    r.socket = -1
+}
+
+priv fn confirm(run: PairRun, peer: str, code: u32) needs { std.sys.Stdio, std.sys.Fs } fails { Failed } {
+    say("code on this computer: ${pairing.show(code)}")?
+    std.sys.Stdio.write_out("Type the code $peer shows: ") catch { _ => fail Failed { why: "cannot write output" } }
+    let .Some(line) = read_line()? else { fail Failed { why: "not paired: nothing was saved" } }
+    run.save(line)?
+}
+
+/// Pair with the computer at `peer`: run this on both, and type each the code the other shows.
+priv fn pair(ip: std.sys.Ipv4Addr, place: str, port: u16) needs { std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { Failed } {
+    let peer = ip.text()
+    let run = PairRun.open(ip, place, port)?
+    defer run.close()
+    if run.replaces {
         say("already paired with ${ip.text()}: this replaces the old pairing once the codes match")?
     }
     say("pairing with ${ip.text()}: now run \"hyprvein pair\" on the other computer, with this one's address")?
-    let (out, buf) = (std.bytes.Bytes.new(), std.bytes.Bytes.with_capacity(2048))
-    let next: u64 = 0
-    let finished: Option<u64> = .None
     loop {
-        let now = std.sys.Clock.now()
-        if now >= next {
-            run.packet(mut out)
-            // Nobody listening yet is not a failure: the other side may still be starting.
-            std.sys.Net.send(fd, out) catch { std.sys.IoError { path, kind } => if !transient(kind) { fail net(std.sys.IoError { path, kind }, "cannot send") } }
-            next = now + RESEND_NS
-        }
-        while next_datagram(fd, mut buf)? {
-            run.receive(buf) catch { pairing.Aborted { why } => fail Failed { why } }
-        }
-        if run.done() && finished.is_none() { finished = .Some(now) }
-        if finished is .Some(t) && now - t >= LINGER_NS { break }
+        if run.step(std.sys.Clock.now())? is .Some(code) { return confirm(run, peer, code)? }
         std.sys.Clock.sleep(std.time.Duration { ns: 2_000_000 })
     }
-    let .Some(code) = run.code() else { fail Failed { why: "no code: the other computer never revealed its key" } }
-    let .Some(theirs) = run.peer() else { fail Failed { why: "no key from the other computer" } }
-    confirm(peer, code)?
-    keys.save_peer(place, ip, theirs) catch { keys.Problem { why } => fail Failed { why } }
 }
