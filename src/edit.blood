@@ -1,0 +1,131 @@
+/// Changes to the config file's text that keep its comments and layout, and saving it.
+namespace hyprvein.edit
+
+@derive(Eq)
+pub enum Change {
+    AddPeer(hyprvein.config.Peer)
+    RemovePeer(std.sys.Ipv4Addr)
+    MovePeer { address: std.sys.Ipv4Addr, edge: hyprvein.Edge }
+    /// `value` has no quotes, whatever `path` it is for.
+    Set { path: str, value: str }
+}
+
+priv const EROFS: i32 = 30
+
+priv fn refused(why: str) -> hyprvein.config.Problem { hyprvein.config.Problem { why: why.clone() } }
+
+priv fn index_of(doc: toml.Value, address: std.sys.Ipv4Addr) -> u64 fails { hyprvein.config.Problem } {
+    if doc.get("peers") is .Some(.Array(items)) {
+        for i in 0..items.len() {
+            if items[i].get("address") is .Some(.Str(a)) && (std.sys.Ipv4Addr.parse(a) ?? std.sys.Ipv4Addr.UNSPECIFIED) == address { return i }
+        }
+    }
+    fail refused("no computer at ${address.text()} in the config file")
+}
+
+@derive(Copy)
+priv struct Block {
+    start: u64
+    end: u64
+}
+
+priv fn blocks(text: str) -> Vec<Block> fails { hyprvein.config.Problem } {
+    let doc = toml.parse_cst_bytes_with(text, .V1_1) catch { e => fail refused("line ${e.line}, column ${e.col}: ${e.msg}") }
+    let out: Vec<Block> = []
+    for s in doc.sections {
+        if !(s.kind == .ArrayTable && s.header_keys.len() == 1 && s.header_keys[0].name == "peers") { continue }
+        let end = s.header_eol_span.end
+        for item in s.items {
+            if item is .Entry { entry } { end = entry.eol_span.end }
+        }
+        out.push(Block { start: s.header_line_span.start, end })
+    }
+    out
+}
+
+priv fn add(text: str, p: hyprvein.config.Peer) -> str fails { hyprvein.config.Problem, toml.EditError } {
+    let table = "[[peers]]\naddress = \"${p.address.text()}\"\nedge = \"${p.edge.name()}\"\n"
+    let tables = blocks(text)?
+    let rest = text.clone()
+    let at = text.len()
+    if !tables.is_empty() {
+        at = tables[tables.len() - 1].end
+    } else if hyprvein.config.document(text)?.get("peers") is .Some(list) {
+        if !(list is .Array(items) && items.is_empty()) {
+            fail refused("cannot add to a peers = [...] list: write the computers as [[peers]] tables")
+        }
+        rest = toml.delete_path(text, "peers")?
+        at = rest.len()
+    }
+    let out = rest[0..at].clone()
+    if !out.is_empty() {
+        if !out.ends_with("\n") { out.push("\n") }
+        out.push("\n")
+    }
+    out.push(table)
+    out.push(rest[at..rest.len()])
+    out
+}
+
+priv fn remove(text: str, address: std.sys.Ipv4Addr) -> str fails { hyprvein.config.Problem, toml.EditError } {
+    let i = index_of(hyprvein.config.document(text)?, address)?
+    let tables = blocks(text)?
+    if tables.is_empty() { return toml.delete_path(text, "peers[$i]")? }
+    let b = tables[i]
+    let before = text[0..b.start]
+    let end = b.end
+    if (before.is_empty() || before.ends_with("\n\n")) && text[end..text.len()].starts_with("\n") { end += 1 }
+    if end == text.len() && before.ends_with("\n\n") { before = before[0..before.len() - 1] }
+    let out = before.clone()
+    out.push(text[end..text.len()])
+    out
+}
+
+priv fn set(text: str, path: str, value: str) -> str fails { toml.EditError } {
+    let word = value.trim()
+    if path != "keys.release" {
+        if word == "true" || word == "false" { return toml.set_value(text, path, word)? }
+        if (try std.num.parse_i64(word)).ok() is .Some(n) { return toml.set_value(text, path, "$n")? }
+    }
+    toml.set_string_with(text, path, value, .V1_1)?
+}
+
+priv fn changed(text: str, c: Change) -> str fails { hyprvein.config.Problem, toml.EditError } {
+    match c {
+        .AddPeer(p) => add(text, p)?,
+        .RemovePeer(address) => remove(text, address)?,
+        .MovePeer { address, edge } => {
+            let i = index_of(hyprvein.config.document(text)?, address)?
+            toml.set_string_with(text, "peers[$i].edge", edge.name(), .V1_1)?
+        },
+        .Set { path, value } => set(text, path, value)?,
+    }
+}
+
+pub fn apply(text: str, c: Change) -> str fails { hyprvein.config.Problem } {
+    let out = changed(text, c) catch {
+        hyprvein.config.Problem { why } => fail refused(why),
+        toml.EditError.Parse { .. } | toml.EditError.NotFound { .. } | toml.EditError.Conflict { .. } => {
+            let _ = hyprvein.config.parse(text)?
+            fail refused("cannot make that change to the config file")
+        },
+    }
+    let _ = hyprvein.config.parse(out)?
+    out
+}
+
+pub fn save(path: str, text: str) needs { std.sys.Fs } fails { hyprvein.config.Problem } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail refused("cannot save $path: ${kind.message()}") }
+    let locked = "cannot save $path: $real is read-only. If home-manager or another tool writes it, change it there"
+    if (try std.sys.Fs.stat(real)).ok() is .Some(st) && st.mode & 0o222 == 0 { fail refused(locked) }
+    let parent = std.path.parent(real) catch { _ => fail refused("cannot save $path: it is not a file name") }
+    try {
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.Fs.write(real, std.bytes.of_str(text))?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .Denied | .NotPermitted || kind == (std.sys.IoKind.Other { code: EROFS }) { fail refused(locked) }
+            fail refused("cannot save $path: ${kind.message()}")
+        },
+    }
+}

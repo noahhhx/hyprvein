@@ -1,0 +1,210 @@
+namespace hyprvein.edit
+
+priv fn ip(s: str) -> std.sys.Ipv4Addr { std.sys.Ipv4Addr.parse(s) ?? std.sys.Ipv4Addr.UNSPECIFIED }
+
+priv fn peer(s: str, edge: hyprvein.Edge) -> hyprvein.config.Peer { hyprvein.config.Peer { address: ip(s), edge } }
+
+priv fn why(text: str, c: Change) -> str {
+    match try apply(text, c) {
+        .Err(p) => p.why.clone(),
+        .Ok(_) => "",
+    }
+}
+
+priv fn parse_why(text: str) -> str {
+    match try hyprvein.config.parse(text) {
+        .Err(p) => p.why.clone(),
+        .Ok(_) => "",
+    }
+}
+
+priv const DESK: str = "# The desk.\n[[peers]]\naddress = \"10.0.0.2\" # static\nedge = \"right\"\n"
+priv const SHELF: str = "# The shelf.\n[[peers]]\naddress = \"10.0.0.3\"\nedge = \"left\"\n"
+priv const KEYS: str = "# [[peers]]\n# address = \"10.0.0.9\"\n\n[keys]\nrelease = \"ALT + Q\" # short\n"
+priv const HEAD: str = "# My computers.\n\n"
+
+priv fn both() -> str { "$HEAD$DESK\n$SHELF\n$KEYS" }
+
+test "a computer added to no file at all makes a file that names it" {
+    let out = apply("", .AddPeer(peer("10.0.0.2", .Top)))?
+    assert out == "[[peers]]\naddress = \"10.0.0.2\"\nedge = \"top\"\n"
+    assert hyprvein.config.parse(out)?.peers == [peer("10.0.0.2", .Top)]
+}
+
+test "a computer is added after the others, and every line of the file stays" {
+    assert apply(both(), .AddPeer(peer("10.0.0.4", .Top)))? == "$HEAD$DESK\n$SHELF\n[[peers]]\naddress = \"10.0.0.4\"\nedge = \"top\"\n\n$KEYS"
+    assert apply("# mine\n[network]\nport = 5000", .AddPeer(peer("10.0.0.4", .Top)))? == "# mine\n[network]\nport = 5000\n\n[[peers]]\naddress = \"10.0.0.4\"\nedge = \"top\"\n"
+    assert apply("peers = [] # none yet\n", .AddPeer(peer("10.0.0.4", .Top)))? == "[[peers]]\naddress = \"10.0.0.4\"\nedge = \"top\"\n"
+}
+
+test "removing a computer takes its table and leaves the comments above it" {
+    assert apply(both(), .RemovePeer(ip("10.0.0.2")))? == "$HEAD# The desk.\n\n$SHELF\n$KEYS"
+    assert apply(both(), .RemovePeer(ip("10.0.0.3")))? == "$HEAD$DESK\n# The shelf.\n\n$KEYS"
+    assert apply(DESK, .RemovePeer(ip("10.0.0.2")))? == "# The desk.\n"
+}
+
+test "a moved computer changes its edge and nothing else" {
+    let out = apply(both(), .MovePeer { address: ip("10.0.0.2"), edge: .Bottom })?
+    assert out == both().replace("edge = \"right\"", "edge = \"bottom\"")
+}
+
+test "a comment about the file survives removing the computer under it" {
+    let out = apply("# My config.\n[[peers]]\naddress = \"10.0.0.2\"\nedge = \"right\"\n", .RemovePeer(ip("10.0.0.2")))?
+    assert out == "# My config.\n"
+}
+
+test "removing the computer just added gives the file back as it was" {
+    let added = apply(DESK, .AddPeer(peer("10.0.0.4", .Top)))?
+    assert apply(added, .RemovePeer(ip("10.0.0.4")))? == DESK
+}
+
+test "computers written as a list can be moved and removed, and a list is not added to" {
+    let list = "peers = [{ address = \"10.0.0.2\", edge = \"right\" }, { address = \"10.0.0.3\", edge = \"left\" }] # mine\n"
+    assert hyprvein.config.parse(apply(list, .RemovePeer(ip("10.0.0.2")))?)?.peers == [peer("10.0.0.3", .Left)]
+    assert apply(list, .MovePeer { address: ip("10.0.0.3"), edge: .Top })? == list.replace("\"left\"", "\"top\"")
+    assert why(list, .AddPeer(peer("10.0.0.4", .Top))).contains("[[peers]]")
+}
+
+priv fn example() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { std.sys.Fs.read_text("examples/config.toml")? }
+
+priv fn set_all(text: str) -> str fails { hyprvein.config.Problem } {
+    let sets = [
+        ("keys.release", "ALT + Q"), ("network.port", "5000"), ("network.dscp", "0"), ("timeouts.resend_ms", "20"),
+        ("timeouts.return_ms", " 300 "), ("timeouts.offline_ms", "4000"), ("performance.spin", "true"),
+        ("log.stats", "true"), ("log.crossings", "false"), ("service.enabled", "true"),
+    ]
+    let out = text.clone()
+    for (path, value) in sets { out = apply(out, .Set { path: path.clone(), value: value.clone() })? }
+    out
+}
+
+test "every setting can be set, in an empty file and in the example one" {
+    let wanted = hyprvein.config.Settings {
+        home: hyprvein.chord.parse("ALT + Q")?
+        port: 5000
+        dscp: 0
+        resend_us: 20_000
+        return_us: 300_000
+        offline_us: 4_000_000
+        spin: true
+        stats: true
+        crossings: false
+        service: true
+    }
+    provide { std.sys.Host } {
+        for start in ["", example()?] {
+            let text = set_all(start)?
+            let got = hyprvein.config.parse(text)?
+            wanted.peers = got.peers.clone()
+            assert got == wanted
+            for line in start.lines() {
+                if line.starts_with("#") { assert text.contains("$line\n") }
+            }
+        }
+    }
+}
+
+test "a change that would make a bad file fails with what hyprvein config says of that file" {
+    for (path, value, hand) in [
+        ("network.port", "70000", "[network]\nport = 70000\n"),
+        ("network.port", "many", "[network]\nport = \"many\"\n"),
+        ("performance.spin", "1", "[performance]\nspin = 1\n"),
+        ("keys.release", "CTRL + Nope", "[keys]\nrelease = \"CTRL + Nope\"\n"),
+        ("timeouts.return_ms", "9000", "[timeouts]\nreturn_ms = 9000\n"),
+    ] {
+        assert !parse_why(hand).is_empty()
+        assert why("", .Set { path: path.clone(), value: value.clone() }) == parse_why(hand)
+    }
+    let clash = why(DESK, .AddPeer(peer("10.0.0.3", .Right)))
+    assert clash == "peers[1].edge is right, the same as peers[0]: each computer needs its own edge"
+    assert why(both(), .MovePeer { address: ip("10.0.0.3"), edge: .Right }) == clash
+    assert why(DESK, .AddPeer(peer("10.0.0.2", .Left))).contains("the same as peers[0]")
+}
+
+test "a file with a mistake is reported as hyprvein config reports it" {
+    let broken = "[network\nport = 1\n"
+    for c in [Change.AddPeer(peer("10.0.0.2", .Top)), Change.RemovePeer(ip("10.0.0.2")), Change.Set { path: "network.port", value: "5" }] {
+        assert why(broken, c) == parse_why(broken)
+    }
+    let wrong = "network = 5\n"
+    assert why(wrong, .Set { path: "network.port", value: "5" }) == parse_why(wrong)
+    assert why("[network]\nport = 0\n", .Set { path: "network.port", value: "5" }) == ""
+    assert why(DESK, .RemovePeer(ip("10.0.0.7"))) == "no computer at 10.0.0.7 in the config file"
+}
+
+priv fn chmod(mode: str, path: str) needs { std.sys.Process } {
+    let c = std.sys.command("chmod")
+    c.args.push(mode.clone())
+    c.args.push(path.clone())
+    let r: Option<std.sys.Output> = try std.sys.Process.run(c)
+    assert r.is_some()
+}
+
+priv fn saved(path: str, text: str) -> str needs { std.sys.Fs } {
+    match try save(path, text) {
+        .Err(p) => p.why.clone(),
+        .Ok(_) => "",
+    }
+}
+
+priv fn mode(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode & 0o777 }
+
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.lstat(path)?.kind == .Symlink }
+
+test "saving makes the directory, and then keeps the file's mode" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let file = t.join("config/hyprvein/config.toml")?
+        assert saved(file, DESK) == ""
+        assert std.sys.Fs.read_text(file)? == DESK
+        chmod("640", file)
+        assert saved(file, SHELF) == ""
+        assert std.sys.Fs.read_text(file)? == SHELF && mode(file)? == 0o640
+    }
+}
+
+test "saving through links replaces the file they lead to, and the links stay" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let dots = t.join("dots")?
+        std.sys.Fs.make_dir_all(dots)?
+        let real = std.path.join(dots, "config.toml")
+        std.sys.Fs.write(real, std.bytes.of_str(DESK))?
+        let (middle, link) = (t.join("middle")?, t.join("config.toml")?)
+        std.sys.Fs.symlink("dots/config.toml", middle)?
+        std.sys.Fs.symlink(middle, link)?
+        assert saved(link, SHELF) == ""
+        assert is_link(link)? && is_link(middle)?
+        assert std.sys.Fs.read_text(real)? == SHELF
+        let ahead = t.join("ahead.toml")?
+        std.sys.Fs.symlink("later/config.toml", ahead)?
+        assert saved(ahead, DESK) == ""
+        assert is_link(ahead)? && std.sys.Fs.read_text(t.join("later/config.toml")?)? == DESK
+    }
+}
+
+test "a file that is read-only, or whose directory is, is left alone and said to be" {
+    provide { std.sys.Host } {
+        let t = std.test.TempDir.new()?
+        defer std.test.TempDir.close_quiet(move t)
+        let store = t.join("store")?
+        std.sys.Fs.make_dir_all(store)?
+        let real = std.path.join(store, "config.toml")
+        std.sys.Fs.write(real, std.bytes.of_str(DESK))?
+        let link = t.join("config.toml")?
+        std.sys.Fs.symlink(real, link)?
+        chmod("444", real)
+        let said = saved(link, SHELF)
+        assert said.contains("read-only") && said.contains(link) && said.contains("store/config.toml")
+        assert is_link(link)? && std.sys.Fs.read_text(real)? == DESK
+        chmod("644", real)
+        let root = std.os.current_euid() == .Some(0)
+        if root { return }
+        chmod("555", store)
+        assert saved(link, SHELF).contains("read-only")
+        assert std.sys.Fs.read_text(real)? == DESK
+        chmod("755", store)
+    }
+}

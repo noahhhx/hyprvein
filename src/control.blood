@@ -1,0 +1,118 @@
+/// Starting and stopping the sharing process for the GUI. It is a process of its own, which
+/// outlives the GUI.
+namespace hyprvein.control
+
+pub struct Problem { why: str }
+
+@derive(Copy, Eq)
+pub enum Started {
+    Unit
+    Child(i32)
+}
+
+priv const O_RDONLY: i32 = 0
+priv const O_WRONLY: i32 = 1
+priv const O_CREAT: i32 = 0o100
+priv const O_APPEND: i32 = 0o2000
+priv const WNOHANG: i32 = 1
+priv const SIGTERM: i32 = 15
+
+priv fn log_path(dir: str) -> str { std.path.join(dir, "log") }
+
+/// No pipe of ours in the child, so that it can outlive us.
+priv fn spawn(program: str, args: Vec<str>, out: str) -> i32 needs { std.sys.ProcSys, std.sys.Env } fails { Problem } {
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    defer { let _ = std.sys.ProcSys.actions_destroy(mut actions) }
+    let _ = std.sys.ProcSys.actions_open(mut actions, 0, "/dev/null", O_RDONLY, 0)
+    let _ = std.sys.ProcSys.actions_open(mut actions, 1, out, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+    let _ = std.sys.ProcSys.actions_dup(mut actions, 1, 2)
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    defer { let _ = std.sys.ProcSys.attrs_destroy(mut attrs) }
+    let _ = std.sys.ProcSys.attrs_flags(mut attrs, std.sys.SPAWN_SETSID | std.sys.SPAWN_SETSIGMASK)
+    // We may block signals ourselves, and a child inherits that.
+    let blocked = std.sys.SigSet { words: [0; 16] }
+    let _ = std.sys.ProcSys.attrs_sigmask(mut attrs, mut blocked)
+    let argv: Vec<str> = [program.clone()]
+    for a in args { argv.push(a.clone()) }
+    let envp = std.sys.Env.vars().filter { v => v.0 != "WAYLAND_SOCKET" }.map { v => "${v.0}=${v.1}" }
+    let pid = std.sys.SpawnPid { value: 0 }
+    let code = std.sys.ProcSys.spawn_attrs(mut pid, program, .Some(actions), .Some(attrs), argv, envp) catch {
+        std.os.Errno { code } => fail Problem { why: "cannot start $program: ${std.os.Errno { code }.message()}" },
+    }
+    if code != 0 { fail Problem { why: "cannot start $program: ${std.os.Errno { code }.message()}" } }
+    pid.value
+}
+
+priv fn succeeds(program: str, args: Vec<str>, out: str) -> bool needs { std.sys.ProcSys, std.sys.Env } {
+    let pid = spawn(program, args, out) catch { Problem { .. } => return false }
+    let status = std.sys.SpawnStatus { value: 0 }
+    (std.sys.ProcSys.wait(pid, mut status, 0) ?? -1) == pid && status.value == 0
+}
+
+priv fn enabled(file: Option<str>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    try {
+        let settings = match file {
+            .Some(path) => hyprvein.config.read(path)?,
+            .None => hyprvein.config.find(hyprvein.config.here())?.settings.clone(),
+        }
+        settings.service
+    } catch {
+        hyprvein.config.Problem { .. } => false,
+    }
+}
+
+priv fn launch(file: Option<str>, systemctl: str, exe: str, dir: Option<str>, in_service: bool) -> Started needs { std.os.Libc, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Problem } {
+    if !hyprvein.status.free_soon(dir) { fail Problem { why: "sharing is already on" } }
+    let out = "/dev/null"
+    if dir is .Some(d) {
+        out = log_path(d)
+        let _ = try std.sys.Fs.make_dir_all(d)
+        let _ = try std.sys.Fs.write(out, std.bytes.of_str(""))
+    }
+    let on = enabled(file)
+    let unit_reads_it = file.is_none()
+    if on && unit_reads_it && succeeds(systemctl, ["--user", "restart", "hyprvein.service"], out) { return .Unit }
+    let args: Vec<str> = []
+    if file is .Some(path) {
+        args.push("--config")
+        args.push(path.clone())
+    }
+    args.push(if on { "service" } else { "share" })
+    if !in_service { return .Child(spawn(exe, args, out)?) }
+    // systemd ends every process of a service with it, and `--scope` runs the program as this same child.
+    let apart: Vec<str> = ["--user", "--scope", "--quiet", "--collect", exe.clone()]
+    for a in args { apart.push(a.clone()) }
+    .Child(spawn("systemd-run", apart, out)?)
+}
+
+priv fn is_service(cgroup: str) -> bool { cgroup.trim().ends_with(".service") }
+
+pub fn start(file: Option<str>) -> Started needs { std.os.Libc, std.sys.ProcSys, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Problem } {
+    let exe = std.os.self_path() catch { std.os.Errno { code } => fail Problem { why: "cannot find hyprvein: ${std.os.Errno { code }.message()}" } }
+    let in_service = is_service(std.sys.Fs.read_text("/proc/self/cgroup") ?? "")
+    launch(file, "systemctl", exe, hyprvein.status.here(), in_service)?
+}
+
+pub fn exited(pid: i32) -> bool needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    (std.sys.ProcSys.wait(pid, mut status, WNOHANG) ?? -1) != 0
+}
+
+pub fn stop() needs { std.os.Libc, std.sys.ProcSys, std.sys.Env } fails { Problem } {
+    let .Some(status) = hyprvein.status.current(hyprvein.status.here()) else { return }
+    let _ = std.sys.ProcSys.send_signal(status.pid.to_i32(), SIGTERM) catch {
+        std.os.Errno { code } => {
+            if code != std.os.ESRCH { fail Problem { why: "cannot stop hyprvein: ${std.os.Errno { code }.message()}" } }
+            0i32
+        },
+    }
+}
+
+pub fn last_line() -> Option<str> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(dir) = hyprvein.status.here() else { return .None }
+    let .Some(text) = (try std.sys.Fs.read_text(log_path(dir))).ok() else { return .None }
+    let said = text.lines().filter { l => !l.trim().is_empty() }
+    if said.is_empty() { .None } else { .Some(said[said.len() - 1].clone()) }
+}
