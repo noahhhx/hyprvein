@@ -27,6 +27,11 @@ pub extern service Xkb {
     fn state_update_mask(s: State, depressed: u32, latched: u32, locked: u32, depressed_layout: u32, latched_layout: u32, locked_layout: u32) -> i32 = "xkb_state_update_mask"
     fn state_serialize_mods(s: State, components: i32) -> u32 = "xkb_state_serialize_mods"
     fn state_serialize_layout(s: State, components: i32) -> u32 = "xkb_state_serialize_layout"
+    fn state_key_get_one_sym(s: State, key: u32) -> u32 = "xkb_state_key_get_one_sym"
+    fn state_key_get_utf8(s: State, key: u32, mut buf: [u8]) -> i32 = "xkb_state_key_get_utf8"
+    fn state_mod_name_is_active(s: State, name: std.ffi.CStr, components: i32) -> i32 = "xkb_state_mod_name_is_active"
+    fn keymap_key_repeats(k: Keymap, key: u32) -> i32 = "xkb_keymap_key_repeats"
+    fn keysym_to_utf8(sym: u32, mut buf: [u8]) -> i32 = "xkb_keysym_to_utf8"
 }
 
 priv const KEYMAP_FORMAT_TEXT_V1: i32 = 1
@@ -35,6 +40,7 @@ priv const MODS_LATCHED: i32 = 2
 priv const MODS_LOCKED: i32 = 4
 priv const LAYOUT_LOCKED: i32 = 64
 priv const LAYOUT_EFFECTIVE: i32 = 128
+priv const MODS_EFFECTIVE: i32 = 8
 /// evdev codes are xkb's less 8.
 priv const EVDEV_OFFSET: u32 = 8
 priv const PROT_READ: i32 = 1
@@ -83,6 +89,33 @@ pub fn State.set_locks(s: State, bits: u32) needs { Xkb } {
     let depressed = Xkb.state_serialize_mods(s, MODS_DEPRESSED)
     let latched = Xkb.state_serialize_mods(s, MODS_LATCHED)
     let layout = Xkb.state_serialize_layout(s, LAYOUT_LOCKED)
+    let _ = Xkb.state_update_mask(s, depressed, latched, locked, 0, 0, layout)
+}
+
+pub fn State.sym(s: State, code: u32) -> u32 needs { Xkb } { Xkb.state_key_get_one_sym(s, code + EVDEV_OFFSET) }
+
+pub fn State.text(s: State, code: u32) -> str needs { Xkb } {
+    let buf: [u8; 64] = [0; 64]
+    let n = Xkb.state_key_get_utf8(s, code + EVDEV_OFFSET, mut buf)
+    std.text.from_utf8_lossy(buf[0..std.num.min(n.to_u64(), 63)])
+}
+
+pub fn sym_text(sym: u32) -> str needs { Xkb } {
+    let buf: [u8; 8] = [0; 8]
+    let n = Xkb.keysym_to_utf8(sym, mut buf)
+    if n <= 1 { return "" }
+    std.text.from_utf8_lossy(buf[0..n.to_u64() - 1])
+}
+
+pub fn State.active(s: State, name: std.ffi.CStr) -> bool needs { Xkb } {
+    Xkb.state_mod_name_is_active(s, name, MODS_EFFECTIVE) > 0
+}
+
+pub fn State.repeats(s: State, code: u32) -> bool needs { Xkb } {
+    Xkb.keymap_key_repeats(Xkb.state_get_keymap(s), code + EVDEV_OFFSET) != 0
+}
+
+pub fn State.sync_mods(s: State, depressed: u32, latched: u32, locked: u32, layout: u32) needs { Xkb } {
     let _ = Xkb.state_update_mask(s, depressed, latched, locked, 0, 0, layout)
 }
 

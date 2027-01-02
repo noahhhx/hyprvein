@@ -1,0 +1,109 @@
+/// What wl_keyboard's key codes mean in the user's layout, and the repeat of the one held.
+namespace hyprvein.gui
+
+@derive(Copy, Eq, Show)
+pub enum Key {
+    Char
+    Enter
+    Escape
+    Tab
+    Backspace
+    Delete
+    Left
+    Right
+    Home
+    End
+    Up
+    Down
+    Other
+}
+
+priv const NS_PER_MS: u64 = 1_000_000
+
+@derive(Copy)
+pub struct Keyboard {
+    layout: Option<hyprvein.xkb.State> = .None
+    rate: u32 = 25
+    delay_ms: u32 = 600
+    held: u32 = 0
+    due_ns: u64 = 0
+}
+
+pub fn Keyboard.load(mut k: Keyboard, format: u32, fd: i32, size: u32) needs { hyprvein.native.Os } {
+    if format != hyprvein.wayland.KEYMAP_XKB { return }
+    if hyprvein.xkb.State.load(fd, size) is .Some(state) {
+        k.forget()
+        k.layout = state
+    }
+}
+
+pub fn Keyboard.modifiers(k: Keyboard, depressed: u32, latched: u32, locked: u32, group: u32) needs { hyprvein.xkb.Xkb } {
+    if k.layout is .Some(s) { s.sync_mods(depressed, latched, locked, group) }
+}
+
+pub fn Keyboard.press(mut k: Keyboard, code: u32, down: bool, now_ns: u64) -> Option<Event> needs { hyprvein.xkb.Xkb } {
+    if !down {
+        if k.held == code { k.held = 0 }
+        return .None
+    }
+    let .Some(s) = k.layout else { return .None }
+    if k.rate > 0 && s.repeats(code) {
+        k.held = code
+        k.due_ns = now_ns + k.delay_ms.to_u64() * NS_PER_MS
+    }
+    .Some(typed(s, code, false))
+}
+
+pub fn Keyboard.due(mut k: Keyboard, now_ns: u64) -> Option<Event> needs { hyprvein.xkb.Xkb } {
+    if k.held == 0 || now_ns < k.due_ns || k.rate == 0 { return .None }
+    let .Some(s) = k.layout else { return .None }
+    let period = 1000 * NS_PER_MS / k.rate.to_u64()
+    k.due_ns = std.num.max(k.due_ns + period, now_ns + period / 2)
+    .Some(typed(s, k.held, true))
+}
+
+pub fn Keyboard.wait_ms(k: Keyboard, now_ns: u64) -> i32 {
+    if k.held == 0 || k.rate == 0 { return -1 }
+    if now_ns >= k.due_ns { return 0 }
+    ((k.due_ns - now_ns + NS_PER_MS - 1) / NS_PER_MS).to_i32()
+}
+
+pub fn Keyboard.release_all(mut k: Keyboard) { k.held = 0 }
+
+pub fn Keyboard.forget(mut k: Keyboard) needs { hyprvein.xkb.Xkb } {
+    if k.layout is .Some(s) { s.unref() }
+    k.layout = .None
+    k.held = 0
+}
+
+priv fn typed(s: hyprvein.xkb.State, code: u32, repeat: bool) -> Event needs { hyprvein.xkb.Xkb } {
+    let sym = s.sym(code)
+    let ctrl = s.active(c"Control")
+    // With Ctrl held xkb types a control character, and a shortcut wants the letter.
+    let text = if ctrl { hyprvein.xkb.sym_text(sym) } else { s.text(code) }
+    let named: Key = match sym {
+        0xff0d | 0xff8d => .Enter,
+        0xff1b => .Escape,
+        0xff09 | 0xfe20 => .Tab,
+        0xff08 => .Backspace,
+        0xffff | 0xff9f => .Delete,
+        0xff51 | 0xff96 => .Left,
+        0xff53 | 0xff98 => .Right,
+        0xff50 | 0xff95 => .Home,
+        0xff57 | 0xff9c => .End,
+        0xff52 | 0xff97 => .Up,
+        0xff54 | 0xff99 => .Down,
+        _ => .Other,
+    }
+    let printable = !text.is_empty() && text.byte(0) >= ' ' && text.byte(0) != 127
+    let key: Key = if named == .Other && printable { .Char } else { named }
+    .Key {
+        key,
+        text: if key == .Char { text } else { "" },
+        ctrl,
+        shift: s.active(c"Shift"),
+        alt: s.active(c"Mod1"),
+        super: s.active(c"Mod4"),
+        repeat,
+    }
+}

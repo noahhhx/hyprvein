@@ -5,7 +5,9 @@
 /// index in its interface: the wl_* ones from wayland.xml (1.26), the capture session from
 /// hyprland-input-capture-v1.xml (hyprland-protocols 0.8.0), the pointer from
 /// wlr-virtual-pointer-unstable-v1.xml (wlr-protocols) and the keyboard from
-/// virtual-keyboard-unstable-v1.xml (Hyprland 0.57.2's protocols/).
+/// virtual-keyboard-unstable-v1.xml (Hyprland 0.57.2's protocols/). The window's are from
+/// wayland.xml (1.26.0) and xdg-shell, xdg-decoration, viewporter, fractional-scale and
+/// cursor-shape (wayland-protocols 1.50).
 namespace hyprvein.wayland
 
 pub const DISPLAY: u32 = 1
@@ -41,6 +43,42 @@ pub const CAPTURE_DISABLE: u32 = 3
 pub const CAPTURE_RELEASE: u32 = 4
 /// Since version 2.
 pub const CAPTURE_DESTROY: u32 = 5
+pub const COMPOSITOR_CREATE_SURFACE: u32 = 0
+pub const COMPOSITOR_CREATE_REGION: u32 = 1
+pub const REGION_DESTROY: u32 = 0
+pub const REGION_ADD: u32 = 1
+pub const SHM_CREATE_POOL: u32 = 0
+pub const POOL_CREATE_BUFFER: u32 = 0
+pub const POOL_RESIZE: u32 = 2
+pub const BUFFER_DESTROY: u32 = 0
+pub const SURFACE_ATTACH: u32 = 1
+pub const SURFACE_FRAME: u32 = 3
+pub const SURFACE_SET_OPAQUE_REGION: u32 = 4
+pub const SURFACE_COMMIT: u32 = 6
+/// Since version 3.
+pub const SURFACE_SET_BUFFER_SCALE: u32 = 8
+/// Since version 4.
+pub const SURFACE_DAMAGE_BUFFER: u32 = 9
+pub const SEAT_GET_POINTER: u32 = 0
+/// Since version 3.
+pub const SEAT_POINTER_RELEASE: u32 = 1
+pub const DATA_MANAGER_GET_DEVICE: u32 = 1
+pub const DATA_OFFER_RECEIVE: u32 = 1
+pub const DATA_OFFER_DESTROY: u32 = 2
+pub const WM_GET_XDG_SURFACE: u32 = 2
+pub const WM_PONG: u32 = 3
+pub const XDG_SURFACE_GET_TOPLEVEL: u32 = 1
+pub const XDG_SURFACE_ACK_CONFIGURE: u32 = 4
+pub const TOPLEVEL_SET_TITLE: u32 = 2
+pub const TOPLEVEL_SET_APP_ID: u32 = 3
+pub const TOPLEVEL_SET_MIN_SIZE: u32 = 8
+pub const DECORATION_MANAGER_GET: u32 = 1
+pub const DECORATION_SET_MODE: u32 = 1
+pub const VIEWPORTER_GET_VIEWPORT: u32 = 1
+pub const VIEWPORT_SET_DESTINATION: u32 = 2
+pub const FRACTIONAL_MANAGER_GET: u32 = 1
+pub const CURSOR_MANAGER_GET_POINTER: u32 = 1
+pub const CURSOR_SET_SHAPE: u32 = 1
 
 pub const DISPLAY_ERROR: u32 = 0
 pub const REGISTRY_GLOBAL: u32 = 0
@@ -49,6 +87,28 @@ pub const KEYMAP: u32 = 0
 pub const CAPTURE_EIS_FD: u32 = 0
 pub const CAPTURE_ACTIVATED: u32 = 2
 pub const CAPTURE_DEACTIVATED: u32 = 3
+pub const SEAT_CAPABILITIES: u32 = 0
+pub const KEYBOARD_ENTER: u32 = 1
+pub const KEYBOARD_LEAVE: u32 = 2
+pub const KEYBOARD_KEY_EVENT: u32 = 3
+pub const KEYBOARD_MODIFIERS_EVENT: u32 = 4
+pub const KEYBOARD_REPEAT_INFO: u32 = 5
+pub const POINTER_ENTER: u32 = 0
+pub const POINTER_LEAVE: u32 = 1
+pub const POINTER_MOVED: u32 = 2
+pub const POINTER_BUTTON_EVENT: u32 = 3
+pub const POINTER_AXIS_EVENT: u32 = 4
+pub const POINTER_FRAME_EVENT: u32 = 5
+pub const SURFACE_PREFERRED_SCALE: u32 = 2
+pub const BUFFER_RELEASE: u32 = 0
+pub const DATA_DEVICE_ENTER: u32 = 1
+pub const DATA_DEVICE_LEAVE: u32 = 2
+pub const DATA_DEVICE_SELECTION: u32 = 5
+pub const WM_PING: u32 = 0
+pub const XDG_SURFACE_CONFIGURE: u32 = 0
+pub const TOPLEVEL_CONFIGURE: u32 = 0
+pub const TOPLEVEL_CLOSE: u32 = 1
+pub const PREFERRED_FRACTIONAL_SCALE: u32 = 0
 
 /// `wl_keyboard.keymap_format.xkb_v1`
 pub const KEYMAP_XKB: u32 = 1
@@ -58,6 +118,15 @@ pub const HORIZONTAL: u32 = 1
 /// `wl_pointer.axis_source`
 pub const WHEEL: u32 = 0
 pub const FINGER: u32 = 1
+/// `wl_seat.capability`
+pub const CAN_POINT: u32 = 1
+pub const CAN_TYPE: u32 = 2
+/// `wl_shm.format.xrgb8888`
+pub const XRGB8888: u32 = 1
+/// `zxdg_toplevel_decoration_v1.mode`
+pub const SERVER_SIDE: u32 = 2
+/// `xdg_toplevel.state`
+pub const SUSPENDED: u32 = 9
 
 /// What an object is. Its id indexes a table of these.
 @derive(Copy, Eq)
@@ -74,6 +143,26 @@ pub enum Kind {
     VirtualKeyboard
     CaptureManager
     Capture
+    Compositor
+    Shm
+    ShmPool
+    Buffer
+    Surface
+    Region
+    SeatPointer
+    DataManager
+    DataDevice
+    WmBase
+    XdgSurface
+    Toplevel
+    DecorationManager
+    Decoration
+    Viewporter
+    Viewport
+    FractionalManager
+    FractionalScale
+    CursorManager
+    CursorDevice
 }
 
 pub fn Kind.name(k: Kind) -> str {
@@ -90,6 +179,26 @@ pub fn Kind.name(k: Kind) -> str {
         .VirtualKeyboard => "zwp_virtual_keyboard_v1",
         .CaptureManager => "hyprland_input_capture_manager_v1",
         .Capture => "hyprland_input_capture_v1",
+        .Compositor => "wl_compositor",
+        .Shm => "wl_shm",
+        .ShmPool => "wl_shm_pool",
+        .Buffer => "wl_buffer",
+        .Surface => "wl_surface",
+        .Region => "wl_region",
+        .SeatPointer => "wl_pointer",
+        .DataManager => "wl_data_device_manager",
+        .DataDevice => "wl_data_device",
+        .WmBase => "xdg_wm_base",
+        .XdgSurface => "xdg_surface",
+        .Toplevel => "xdg_toplevel",
+        .DecorationManager => "zxdg_decoration_manager_v1",
+        .Decoration => "zxdg_toplevel_decoration_v1",
+        .Viewporter => "wp_viewporter",
+        .Viewport => "wp_viewport",
+        .FractionalManager => "wp_fractional_scale_manager_v1",
+        .FractionalScale => "wp_fractional_scale_v1",
+        .CursorManager => "wp_cursor_shape_manager_v1",
+        .CursorDevice => "wp_cursor_shape_device_v1",
     }
 }
 
@@ -101,6 +210,16 @@ pub fn Kind.events(k: Kind) -> u32 {
         .Seat => 2,
         .Keyboard => 6,
         .Capture => 4,
+        .Shm => 1,
+        .Buffer => 1,
+        .Surface => 4,
+        .SeatPointer => 9,
+        .DataDevice => 6,
+        .WmBase => 1,
+        .XdgSurface => 1,
+        .Toplevel => 4,
+        .Decoration => 1,
+        .FractionalScale => 1,
         _ => 0,
     }
 }

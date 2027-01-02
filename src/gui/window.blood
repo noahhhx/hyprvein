@@ -1,0 +1,704 @@
+/// The GUI's window: a Wayland client that shows the pixels it is given and reports input.
+namespace hyprvein.gui
+
+priv const EPOLL_CLOEXEC: i32 = 0o2000000
+priv const EPOLL_CTL_ADD: i32 = 1
+priv const MFD_CLOEXEC: u32 = 1
+priv const PROT_READ_WRITE: i32 = 3
+priv const MAP_SHARED: i32 = 1
+priv const NO_MAP: u64 = 0xffff_ffff_ffff_ffff
+priv const F_SETFL: i32 = 4
+priv const F_DUPFD_KEEP: i32 = 1030
+priv const PIPE_FLAGS: i32 = 0o2000000
+priv const PIPE_NONBLOCK: i32 = 0o4000
+priv const PASTE_MAX: u64 = 4096
+priv const PASTE_MIME: str = "text/plain;charset=utf-8"
+priv const BTN_LEFT: u32 = 0x110
+priv const BTN_RIGHT: u32 = 0x111
+priv const OWED_MAX: u64 = 16
+priv const QUEUE_ROOM: u64 = 64
+priv const FIXED_120: i64 = 256 * 120
+
+@derive(Copy, Eq, Show)
+pub enum Button {
+    Left
+    Right
+}
+
+@derive(Copy, Eq, Show)
+pub enum Shape {
+    Default
+    Text
+    Pointer
+}
+
+/// Sizes and positions are in physical pixels.
+@derive(Eq, Show)
+pub enum Event {
+    /// Paint everything at this size: `present` takes no other.
+    Resize { width: u32, height: u32, scale120: u32 }
+    Motion { x: i32, y: i32 }
+    Leave
+    Button { button: Button, down: bool }
+    Scroll { dy: i32 }
+    Key { key: Key, text: str, ctrl: bool, shift: bool, alt: bool, super: bool, repeat: bool }
+    Focus(bool)
+    Paste(str)
+    /// Answer with `present`, even with no damage: it sends what it could not before.
+    Frame
+    Close
+}
+
+pub extern service Shm {
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn blit(dst: u64, @ptr src: [u32], len: u64) -> u64 = "memcpy"
+}
+
+pub layer Os = { hyprvein.native.Os, Shm }
+
+priv struct Buffer {
+    fd: i32 = -1
+    pool: u32 = 0
+    map: u64 = 0
+    mapped: u64 = 0
+    id: u32 = 0
+    width: u32 = 0
+    height: u32 = 0
+    busy: bool = false
+    missing: Vec<Rect> = Vec.with_capacity(OWED_MAX)
+}
+
+@derive(Copy)
+priv struct Globals {
+    compositor: u32 = 0
+    shm: u32 = 0
+    wm: u32 = 0
+    seat: u32 = 0
+    data: u32 = 0
+    decorations: u32 = 0
+    viewporter: u32 = 0
+    fractional: u32 = 0
+    shapes: u32 = 0
+}
+
+@derive(Copy, Eq)
+priv struct Layout {
+    width: u32 = 0
+    height: u32 = 0
+    scale120: u32 = 0
+}
+
+pub struct Window {
+    priv conn: hyprvein.conn.Conn
+    priv epoll: i32 = -1
+    priv title: str
+    priv app_id: str
+    priv hello: u32 = 0
+    priv globals: Globals = Globals {}
+    priv surface: u32 = 0
+    priv xdg: u32 = 0
+    priv toplevel: u32 = 0
+    priv viewport: u32 = 0
+    priv mouse: u32 = 0
+    priv keys_id: u32 = 0
+    priv device: u32 = 0
+    priv shaper: u32 = 0
+    priv events: Vec<Event> = Vec.with_capacity(QUEUE_ROOM)
+    priv width: u32 = 0
+    priv height: u32 = 0
+    priv next_width: u32 = 0
+    priv next_height: u32 = 0
+    priv next_suspended: bool = false
+    priv suspended: bool = false
+    priv configured: bool = false
+    priv fractional_scale: u32 = 0
+    priv integer_scale: u32 = 1
+    priv reported: Layout = Layout {}
+    priv shown: Layout = Layout {}
+    priv serial: u32 = 0
+    priv frame: u32 = 0
+    priv buffers: Vec<Buffer> = [Buffer {}, Buffer {}]
+    priv owed: Vec<Rect> = Vec.with_capacity(OWED_MAX)
+    priv inside: bool = false
+    priv enter_serial: u32 = 0
+    priv shape: Shape = .Default
+    priv scrolled: i64 = 0
+    priv keyboard: Keyboard = Keyboard {}
+    priv now_ns: u64 = 0
+    priv selection: u32 = 0
+    priv drag: u32 = 0
+    priv paste_fd: i32 = -1
+    priv pasted: Vec<u8> = Vec.filled(PASTE_MAX, 0)
+    priv pasted_len: u64 = 0
+    priv dead: bool = false
+}
+
+pub fn Window.open(title: str, app_id: str, width: u32, height: u32) -> Option<Window> needs { Os, std.sys.Env, std.sys.Stdio } {
+    let .Some(c) = hyprvein.conn.Conn.open() else {
+        std.sys.Stdio.eprintln("hyprvein: cannot connect to a Wayland compositor")
+        return .None
+    }
+    open_on(c, title, app_id, width, height)
+}
+
+priv fn open_on(move c: hyprvein.conn.Conn, title: str, app_id: str, width: u32, height: u32) -> Option<Window> needs { Os, std.sys.Stdio } {
+    let epoll = std.os.EpollSys.epoll_create1(EPOLL_CLOEXEC) catch { std.os.Errno { .. } => -1 }
+    let w = Window { conn: c, epoll, title: title.clone(), app_id: app_id.clone(), width, height }
+    if w.start() { return .Some(w) }
+    w.close()
+    .None
+}
+
+priv fn Window.start(mut w: Window) -> bool needs { Os, std.sys.Stdio } {
+    if w.epoll < 0 || !w.watch(w.conn.fd) { return false }
+    let registry = w.conn.new_object(.Registry)
+    w.conn.req(hyprvein.wayland.DISPLAY, hyprvein.wayland.DISPLAY_GET_REGISTRY, [registry])
+    w.hello = w.make(.Callback, hyprvein.wayland.DISPLAY, hyprvein.wayland.DISPLAY_SYNC)
+    while !w.configured {
+        if !w.conn.wait() { return false }
+        w.pump()
+    }
+    w.conn.flush_all() && !w.conn.dead
+}
+
+priv fn Window.watch(w: Window, fd: i32) -> bool needs { std.os.EpollSys } {
+    let arch = std.os.host_arch_raw() ?? std.os.CpuArch.X86_64
+    std.os.ep_ctl(w.epoll, EPOLL_CTL_ADD, fd, std.os.ep_entry_for(arch, std.os.EPOLLIN, fd.to_u64())) == 0
+}
+
+priv fn Window.make(mut w: Window, k: hyprvein.wayland.Kind, from: u32, opcode: u32) -> u32 needs { Os } {
+    let id = w.conn.new_object(k)
+    w.conn.req(from, opcode, [id])
+    id
+}
+
+priv fn Window.make_for(mut w: Window, k: hyprvein.wayland.Kind, from: u32, opcode: u32, of: u32) -> u32 needs { Os } {
+    let id = w.conn.new_object(k)
+    w.conn.req(from, opcode, [id, of])
+    id
+}
+
+priv fn Window.text_request(mut w: Window, id: u32, opcode: u32, text: str) needs { Os } {
+    if w.conn.room(16 + text.len()) {
+        let at = hyprvein.wayland.begin(mut w.conn.tx, id, opcode)
+        hyprvein.words.string(mut w.conn.tx, std.bytes.of_str(text))
+        hyprvein.wayland.finish(mut w.conn.tx, at)
+    }
+}
+
+priv fn Window.create(mut w: Window) needs { Os, std.sys.Stdio } {
+    let g = w.globals
+    let missing = if g.compositor == 0 { "wl_compositor" } else if g.shm == 0 { "wl_shm" } else if g.wm == 0 { "xdg_wm_base" } else { "" }
+    if !missing.is_empty() {
+        std.sys.Stdio.eprintln("hyprvein: compositor lacks $missing")
+        w.conn.dead = true
+        return
+    }
+    w.surface = w.make(.Surface, g.compositor, hyprvein.wayland.COMPOSITOR_CREATE_SURFACE)
+    if g.viewporter != 0 {
+        w.viewport = w.make_for(.Viewport, g.viewporter, hyprvein.wayland.VIEWPORTER_GET_VIEWPORT, w.surface)
+        if g.fractional != 0 { let _ = w.make_for(.FractionalScale, g.fractional, hyprvein.wayland.FRACTIONAL_MANAGER_GET, w.surface) }
+    }
+    w.xdg = w.make_for(.XdgSurface, g.wm, hyprvein.wayland.WM_GET_XDG_SURFACE, w.surface)
+    w.toplevel = w.make(.Toplevel, w.xdg, hyprvein.wayland.XDG_SURFACE_GET_TOPLEVEL)
+    w.text_request(w.toplevel, hyprvein.wayland.TOPLEVEL_SET_TITLE, w.title)
+    w.text_request(w.toplevel, hyprvein.wayland.TOPLEVEL_SET_APP_ID, w.app_id)
+    let opaque = w.make(.Region, g.compositor, hyprvein.wayland.COMPOSITOR_CREATE_REGION)
+    let all = std.i32.MAX.to_u32()
+    w.conn.req(opaque, hyprvein.wayland.REGION_ADD, [0, 0, all, all])
+    w.conn.req(w.surface, hyprvein.wayland.SURFACE_SET_OPAQUE_REGION, [opaque])
+    w.conn.req(opaque, hyprvein.wayland.REGION_DESTROY, [])
+    w.conn.let_go(opaque)
+    if g.decorations != 0 {
+        let decoration = w.make_for(.Decoration, g.decorations, hyprvein.wayland.DECORATION_MANAGER_GET, w.toplevel)
+        w.conn.req(decoration, hyprvein.wayland.DECORATION_SET_MODE, [hyprvein.wayland.SERVER_SIDE])
+    }
+    if g.seat != 0 && g.data != 0 { w.device = w.make_for(.DataDevice, g.data, hyprvein.wayland.DATA_MANAGER_GET_DEVICE, g.seat) }
+    w.conn.req(w.surface, hyprvein.wayland.SURFACE_COMMIT, [])
+}
+
+priv fn Window.global(mut w: Window, registry: u32, name: u32, interface: str, version: u32) needs { Os } {
+    let (k, most, had): (hyprvein.wayland.Kind, u32, u32) = match interface {
+        "wl_compositor" => (.Compositor, 6, w.globals.compositor),
+        "wl_shm" => (.Shm, 1, w.globals.shm),
+        "xdg_wm_base" => (.WmBase, 6, w.globals.wm),
+        "wl_seat" => (.Seat, 5, w.globals.seat),
+        "wl_data_device_manager" => (.DataManager, 1, w.globals.data),
+        "zxdg_decoration_manager_v1" => (.DecorationManager, 1, w.globals.decorations),
+        "wp_viewporter" => (.Viewporter, 1, w.globals.viewporter),
+        "wp_fractional_scale_manager_v1" => (.FractionalManager, 1, w.globals.fractional),
+        "wp_cursor_shape_manager_v1" => (.CursorManager, 1, w.globals.shapes),
+        _ => return,
+    }
+    if had != 0 { return }
+    let id = w.conn.bind(registry, name, k, std.num.min(version, most))
+    match k {
+        .Compositor => { w.globals.compositor = id },
+        .Shm => { w.globals.shm = id },
+        .WmBase => { w.globals.wm = id },
+        .Seat => { w.globals.seat = id },
+        .DataManager => { w.globals.data = id },
+        .DecorationManager => { w.globals.decorations = id },
+        .Viewporter => { w.globals.viewporter = id },
+        .FractionalManager => { w.globals.fractional = id },
+        .CursorManager => { w.globals.shapes = id },
+        _ => (),
+    }
+}
+
+priv fn Window.pump(mut w: Window) needs { Os, std.sys.Stdio } {
+    while w.conn.next() is .Some(m) { w.handle(m) }
+}
+
+priv fn numbers(data: [u8], move c: hyprvein.words.Cursor) -> [u32; 5] {
+    let out: [u32; 5] = [0; 5]
+    for i in 0..5 {
+        if c.at < c.end { out[i] = c.u32(data) }
+    }
+    out
+}
+
+priv fn Window.handle(mut w: Window, m: hyprvein.conn.Msg) needs { Os, std.sys.Stdio } {
+    match m.kind {
+        .Registry => {
+            if hyprvein.wayland.decode(m.kind, m.opcode, w.conn.data(), m.args) is .Global { name, interface, version } {
+                w.global(m.id, name, interface, version)
+            }
+        },
+        .Callback => {
+            if m.id == w.hello {
+                w.create()
+            } else if m.id == w.frame {
+                w.frame = 0
+                w.events.push(.Frame)
+            }
+        },
+        .Toplevel => w.on_toplevel(m.opcode, m.args),
+        _ => w.on_numbers(m, numbers(w.conn.data(), m.args)),
+    }
+}
+
+priv fn Window.on_toplevel(mut w: Window, opcode: u32, move c: hyprvein.words.Cursor) needs { Os } {
+    if opcode == hyprvein.wayland.TOPLEVEL_CLOSE {
+        w.events.push(.Close)
+        return
+    }
+    if opcode != hyprvein.wayland.TOPLEVEL_CONFIGURE { return }
+    w.next_width = c.u32(w.conn.data())
+    w.next_height = c.u32(w.conn.data())
+    let states = c.u32(w.conn.data()) / 4
+    w.next_suspended = false
+    for _ in 0..states {
+        if c.u32(w.conn.data()) == hyprvein.wayland.SUSPENDED { w.next_suspended = true }
+    }
+}
+
+priv fn Window.on_numbers(mut w: Window, m: hyprvein.conn.Msg, a: [u32; 5]) needs { Os } {
+    match m.kind {
+        .WmBase => {
+            if m.opcode == hyprvein.wayland.WM_PING { w.conn.req(m.id, hyprvein.wayland.WM_PONG, [a[0]]) }
+        },
+        .XdgSurface => w.on_configure(a[0]),
+        .FractionalScale => {
+            w.fractional_scale = a[0]
+            let _ = w.resized()
+        },
+        .Surface => {
+            if m.opcode == hyprvein.wayland.SURFACE_PREFERRED_SCALE {
+                w.integer_scale = std.num.max(a[0], 1)
+                let _ = w.resized()
+            }
+        },
+        .Buffer => w.on_release(m.id),
+        .Seat => {
+            if m.opcode == hyprvein.wayland.SEAT_CAPABILITIES { w.on_capabilities(a[0]) }
+        },
+        .SeatPointer => w.on_pointer(m.opcode, a),
+        .Keyboard => w.on_keyboard(m.opcode, a),
+        .DataDevice => w.on_data(m.opcode, a),
+        _ => (),
+    }
+}
+
+priv fn Window.on_configure(mut w: Window, serial: u32) needs { Os } {
+    if w.next_width != 0 { w.width = w.next_width }
+    if w.next_height != 0 { w.height = w.next_height }
+    let woke = w.suspended && !w.next_suspended
+    w.suspended = w.next_suspended
+    let first = !w.configured
+    w.configured = true
+    if w.resized() || first || w.serial != 0 {
+        w.serial = serial
+    } else {
+        w.conn.req(w.xdg, hyprvein.wayland.XDG_SURFACE_ACK_CONFIGURE, [serial])
+        if w.shown.width != 0 { w.conn.req(w.surface, hyprvein.wayland.SURFACE_COMMIT, []) }
+    }
+    if woke && !w.owed.is_empty() { w.events.push(.Frame) }
+}
+
+priv fn Window.scale120(w: Window) -> u32 {
+    if w.viewport != 0 && w.fractional_scale != 0 { w.fractional_scale } else { w.integer_scale * 120 }
+}
+
+priv fn physical(logical: u32, scale120: u32) -> u32 { ((logical.to_u64() * scale120.to_u64() + 60) / 120).to_u32() }
+
+priv fn Window.resized(mut w: Window) -> bool {
+    let now = Layout { width: w.width, height: w.height, scale120: w.scale120() }
+    if !w.configured || now == w.reported { return false }
+    w.reported = now
+    for i in 0..w.events.len() {
+        if w.events[i] is .Resize { .. } {
+            let _ = (try w.events.remove(i)).ok()
+            break
+        }
+    }
+    w.events.push(.Resize { width: physical(now.width, now.scale120), height: physical(now.height, now.scale120), scale120: now.scale120 })
+    true
+}
+
+priv fn Window.on_release(mut w: Window, id: u32) {
+    for i in 0..w.buffers.len() {
+        if w.buffers[i].id == id {
+            w.buffers[i].busy = false
+            if !w.owed.is_empty() || w.serial != 0 { w.events.push(.Frame) }
+        }
+    }
+}
+
+priv fn Window.on_capabilities(mut w: Window, can: u32) needs { Os } {
+    let point = can & hyprvein.wayland.CAN_POINT != 0
+    if point && w.mouse == 0 {
+        w.mouse = w.make(.SeatPointer, w.globals.seat, hyprvein.wayland.SEAT_GET_POINTER)
+        if w.globals.shapes != 0 { w.shaper = w.make_for(.CursorDevice, w.globals.shapes, hyprvein.wayland.CURSOR_MANAGER_GET_POINTER, w.mouse) }
+    } else if !point && w.mouse != 0 {
+        w.conn.req(w.mouse, hyprvein.wayland.SEAT_POINTER_RELEASE, [])
+        w.conn.let_go(w.mouse)
+        w.mouse = 0
+        w.shaper = 0
+        w.inside = false
+    }
+    let typing = can & hyprvein.wayland.CAN_TYPE != 0
+    if typing && w.keys_id == 0 {
+        w.keys_id = w.make(.Keyboard, w.globals.seat, hyprvein.wayland.SEAT_GET_KEYBOARD)
+    } else if !typing && w.keys_id != 0 {
+        w.conn.req(w.keys_id, hyprvein.wayland.KEYBOARD_RELEASE, [])
+        w.conn.let_go(w.keys_id)
+        w.keys_id = 0
+        w.keyboard.release_all()
+    }
+}
+
+priv fn Window.on_pointer(mut w: Window, opcode: u32, a: [u32; 5]) needs { Os } {
+    let scale = w.scale120().to_i64()
+    match opcode {
+        hyprvein.wayland.POINTER_ENTER => {
+            w.inside = true
+            w.enter_serial = a[0]
+            w.send_shape()
+            w.motion(a[2], a[3], scale)
+        },
+        hyprvein.wayland.POINTER_LEAVE => {
+            w.inside = false
+            w.scrolled = 0
+            w.events.push(.Leave)
+        },
+        hyprvein.wayland.POINTER_MOVED => w.motion(a[1], a[2], scale),
+        hyprvein.wayland.POINTER_BUTTON_EVENT => {
+            if a[2] == BTN_LEFT || a[2] == BTN_RIGHT {
+                let button: Button = if a[2] == BTN_LEFT { .Left } else { .Right }
+                w.events.push(.Button { button, down: a[3] == 1 })
+            }
+        },
+        hyprvein.wayland.POINTER_AXIS_EVENT => {
+            if a[1] == hyprvein.wayland.VERTICAL { w.scrolled += a[2].to_i32().to_i64() * scale }
+        },
+        hyprvein.wayland.POINTER_FRAME_EVENT => {
+            let dy = w.scrolled / FIXED_120
+            if dy != 0 {
+                w.scrolled -= dy * FIXED_120
+                w.events.push(.Scroll { dy: dy.to_i32() })
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn Window.motion(mut w: Window, x: u32, y: u32, scale: i64) {
+    let ev = Event.Motion { x: (x.to_i32().to_i64() * scale / FIXED_120).to_i32(), y: (y.to_i32().to_i64() * scale / FIXED_120).to_i32() }
+    let n = w.events.len()
+    if n > 0 && w.events[n - 1] is .Motion { .. } {
+        w.events[n - 1] = ev
+    } else {
+        w.events.push(ev)
+    }
+}
+
+priv fn Window.on_keyboard(mut w: Window, opcode: u32, a: [u32; 5]) needs { Os } {
+    match opcode {
+        hyprvein.wayland.KEYMAP => {
+            let .Some(fd) = w.conn.take_fd() else { return }
+            w.keyboard.load(a[0], fd, a[1])
+            hyprvein.native.close_fd(fd)
+        },
+        hyprvein.wayland.KEYBOARD_ENTER => w.events.push(.Focus(true)),
+        hyprvein.wayland.KEYBOARD_LEAVE => {
+            w.keyboard.release_all()
+            w.events.push(.Focus(false))
+        },
+        hyprvein.wayland.KEYBOARD_KEY_EVENT => {
+            if w.keyboard.press(a[2], a[3] == 1, w.now_ns) is .Some(ev) { w.events.push(ev) }
+        },
+        hyprvein.wayland.KEYBOARD_MODIFIERS_EVENT => w.keyboard.modifiers(a[1], a[2], a[3], a[4]),
+        hyprvein.wayland.KEYBOARD_REPEAT_INFO => {
+            w.keyboard.rate = a[0]
+            w.keyboard.delay_ms = a[1]
+        },
+        _ => (),
+    }
+}
+
+priv fn Window.on_data(mut w: Window, opcode: u32, a: [u32; 5]) needs { Os } {
+    match opcode {
+        hyprvein.wayland.DATA_DEVICE_SELECTION => {
+            w.drop_offer(w.selection)
+            w.selection = a[0]
+        },
+        hyprvein.wayland.DATA_DEVICE_ENTER => { w.drag = a[4] },
+        hyprvein.wayland.DATA_DEVICE_LEAVE => {
+            w.drop_offer(w.drag)
+            w.drag = 0
+        },
+        _ => (),
+    }
+}
+
+priv fn Window.drop_offer(mut w: Window, offer: u32) needs { Os } {
+    w.conn.req(offer, hyprvein.wayland.DATA_OFFER_DESTROY, [])
+}
+
+pub fn Window.fd(w: Window) -> i32 { w.epoll }
+
+pub fn Window.timeout(w: Window) -> i32 needs { std.sys.Clock } {
+    if !w.events.is_empty() { return 0 }
+    w.keyboard.wait_ms(std.sys.Clock.now())
+}
+
+pub fn Window.dispatch(mut w: Window) needs { Os, std.sys.Clock, std.sys.Stdio } {
+    if w.dead { return }
+    w.now_ns = std.sys.Clock.now()
+    let open = w.conn.read()
+    w.pump()
+    if w.keyboard.due(w.now_ns) is .Some(ev) { w.events.push(ev) }
+    w.read_paste()
+    if !open || w.conn.dead || !w.conn.flush_all() { w.dead = true }
+}
+
+pub fn Window.next(mut w: Window) -> Option<Event> {
+    (try w.events.remove(0)).ok()
+}
+
+pub fn Window.alive(w: Window) -> bool { !w.dead }
+
+pub fn Window.set_min_size(mut w: Window, width: u32, height: u32) needs { Os } {
+    w.conn.req(w.toplevel, hyprvein.wayland.TOPLEVEL_SET_MIN_SIZE, [width, height])
+}
+
+pub fn Window.cursor(mut w: Window, shape: Shape) needs { Os } {
+    if shape == w.shape { return }
+    w.shape = shape
+    w.send_shape()
+    let _ = w.conn.flush()
+}
+
+priv fn Window.send_shape(mut w: Window) needs { Os } {
+    if !w.inside { return }
+    let code: u32 = match w.shape {
+        .Default => 1,
+        .Pointer => 4,
+        .Text => 9,
+    }
+    w.conn.req(w.shaper, hyprvein.wayland.CURSOR_SET_SHAPE, [w.enter_serial, code])
+}
+
+priv fn owe(mut list: Vec<Rect>, r: Rect) {
+    if r.w <= 0 || r.h <= 0 { return }
+    if list.len() == OWED_MAX {
+        let all = r
+        for other in list { all = join(all, other) }
+        list.clear()
+        list.push(all)
+    } else {
+        list.push(r)
+    }
+}
+
+priv fn clipped(r: Rect, width: u32, height: u32) -> Rect { meet(r, Rect { w: width.to_i32(), h: height.to_i32() }) }
+
+priv fn copy_rect(map: u64, pixels: [u32], width: u32, r: Rect) needs { Shm } {
+    if r.w == 0 || r.h == 0 { return }
+    let stride = width.to_u64()
+    let from = r.y.to_u64() * stride + r.x.to_u64()
+    let (run, rows): (u64, u64) = if r.w.to_u64() == stride { (stride * r.h.to_u64(), 1) } else { (r.w.to_u64(), r.h.to_u64()) }
+    for row in 0..rows {
+        let at = from + row * stride
+        let _ = Shm.blit(map + at * 4, pixels[at..at + run], run * 4)
+    }
+}
+
+/// `pixels` are XRGB rows. Any size but the last `Resize`'s is ignored.
+pub fn Window.present(mut w: Window, pixels: [u32], width: u32, height: u32, damage: [Rect]) needs { Os } {
+    let layout = w.reported
+    let fits = width == physical(layout.width, layout.scale120) && height == physical(layout.height, layout.scale120)
+    if w.dead || !fits || width == 0 || height == 0 || pixels.len() < width.to_u64() * height.to_u64() { return }
+    for r in damage { w.damaged(clipped(r, width, height)) }
+    // Damage from before a new size says nothing of what a buffer last held at it.
+    if layout != w.shown { w.damaged(Rect { w: width.to_i32(), h: height.to_i32() }) }
+    if w.serial == 0 && (w.owed.is_empty() || w.suspended) { return }
+    let .Some(i) = w.free_buffer(width, height) else { return }
+    if !w.size_buffer(i, width, height) {
+        w.dead = true
+        return
+    }
+    for r in w.buffers[i].missing { copy_rect(w.buffers[i].map, pixels, width, clipped(r, width, height)) }
+    w.buffers[i].missing.clear()
+    if w.serial != 0 { w.conn.req(w.xdg, hyprvein.wayland.XDG_SURFACE_ACK_CONFIGURE, [w.serial]) }
+    w.serial = 0
+    if layout != w.shown {
+        let fractional = w.viewport != 0 && w.fractional_scale != 0
+        w.conn.req(w.surface, hyprvein.wayland.SURFACE_SET_BUFFER_SCALE, [if fractional { 1 } else { w.integer_scale }])
+        w.conn.req(w.viewport, hyprvein.wayland.VIEWPORT_SET_DESTINATION, [layout.width, layout.height])
+        w.shown = layout
+    }
+    w.conn.req(w.surface, hyprvein.wayland.SURFACE_ATTACH, [w.buffers[i].id, 0, 0])
+    for r in w.owed { w.conn.req(w.surface, hyprvein.wayland.SURFACE_DAMAGE_BUFFER, [r.x.to_u32(), r.y.to_u32(), r.w.to_u32(), r.h.to_u32()]) }
+    w.owed.clear()
+    if w.frame == 0 { w.frame = w.make(.Callback, w.surface, hyprvein.wayland.SURFACE_FRAME) }
+    w.conn.req(w.surface, hyprvein.wayland.SURFACE_COMMIT, [])
+    w.buffers[i].busy = true
+    let _ = w.conn.flush_all()
+}
+
+priv fn Window.damaged(mut w: Window, r: Rect) {
+    owe(mut w.owed, r)
+    for i in 0..w.buffers.len() { owe(mut w.buffers[i].missing, r) }
+}
+
+priv fn Window.free_buffer(w: Window, width: u32, height: u32) -> Option<u64> {
+    let free: Option<u64> = .None
+    for i in 0..w.buffers.len() {
+        if w.buffers[i].busy { continue }
+        if w.buffers[i].width == width && w.buffers[i].height == height { return .Some(i) }
+        if free.is_none() { free = .Some(i) }
+    }
+    free
+}
+
+priv fn Window.size_buffer(mut w: Window, i: u64, width: u32, height: u32) -> bool needs { Os } {
+    if w.buffers[i].width == width && w.buffers[i].height == height { return true }
+    let stride = width.to_u64() * 4
+    if !w.map_buffer(i, stride * height.to_u64()) { return false }
+    if w.buffers[i].id != 0 {
+        w.conn.req(w.buffers[i].id, hyprvein.wayland.BUFFER_DESTROY, [])
+        w.conn.let_go(w.buffers[i].id)
+    }
+    let id = w.conn.new_object(.Buffer)
+    w.conn.req(w.buffers[i].pool, hyprvein.wayland.POOL_CREATE_BUFFER, [id, 0, width, height, stride.to_u32(), hyprvein.wayland.XRGB8888])
+    w.buffers[i].id = id
+    w.buffers[i].width = width
+    w.buffers[i].height = height
+    w.buffers[i].missing.clear()
+    w.buffers[i].missing.push(Rect { w: width.to_i32(), h: height.to_i32() })
+    true
+}
+
+priv fn Window.map_buffer(mut w: Window, i: u64, len: u64) -> bool needs { Os } {
+    if len <= w.buffers[i].mapped { return true }
+    if w.buffers[i].fd < 0 { w.buffers[i].fd = Shm.memfd_create(c"hyprvein", MFD_CLOEXEC) catch { std.os.Errno { .. } => return false } }
+    let fd = w.buffers[i].fd
+    let file = std.os.from_raw(fd)
+    let grown = (try std.os.ftruncate(mut file, len)).is_ok()
+    let _ = std.os.into_raw(move file)
+    if !grown { return false }
+    if w.buffers[i].map != 0 { let _ = hyprvein.native.Sys.munmap(w.buffers[i].map, w.buffers[i].mapped) }
+    w.buffers[i].map = 0
+    w.buffers[i].mapped = 0
+    let map = hyprvein.native.Sys.mmap(0, len, PROT_READ_WRITE, MAP_SHARED, fd, 0)
+    if map == NO_MAP { return false }
+    w.buffers[i].map = map
+    w.buffers[i].mapped = len
+    if w.buffers[i].pool != 0 {
+        w.conn.req(w.buffers[i].pool, hyprvein.wayland.POOL_RESIZE, [len.to_u32()])
+        return true
+    }
+    let sent = std.os.Libc.fcntl(fd, F_DUPFD_KEEP, 0) catch { std.os.Errno { .. } => return false }
+    let pool = w.conn.new_object(.ShmPool)
+    w.conn.push_fd(sent)
+    w.conn.req(w.globals.shm, hyprvein.wayland.SHM_CREATE_POOL, [pool, len.to_u32()])
+    w.buffers[i].pool = pool
+    true
+}
+
+pub fn Window.request_paste(mut w: Window) needs { Os } {
+    if w.selection == 0 { return }
+    w.end_paste()
+    let pipe = std.sys.PipePair { read: -1, write: -1 }
+    let _ = std.sys.ProcSys.pipe2(mut pipe, PIPE_FLAGS) catch { std.os.Errno { .. } => return }
+    let _ = std.os.Libc.fcntl(pipe.read, F_SETFL, PIPE_NONBLOCK) ?? 0
+    w.paste_fd = pipe.read
+    let _ = w.watch(pipe.read)
+    w.conn.push_fd(pipe.write)
+    w.text_request(w.selection, hyprvein.wayland.DATA_OFFER_RECEIVE, PASTE_MIME)
+    let _ = w.conn.flush()
+}
+
+priv fn Window.end_paste(mut w: Window) needs { std.os.Libc } {
+    hyprvein.native.close_fd(w.paste_fd)
+    w.paste_fd = -1
+    w.pasted_len = 0
+}
+
+priv fn Window.read_paste(mut w: Window) needs { std.os.Libc } {
+    while w.paste_fd >= 0 && w.pasted_len < PASTE_MAX {
+        let n = std.os.Libc.read(w.paste_fd, mut w.pasted.items.slice_mut(w.pasted_len, PASTE_MAX)) catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                if code == std.os.EAGAIN { return }
+                0
+            },
+        }
+        if n <= 0 { break }
+        w.pasted_len += n.to_u64()
+    }
+    if w.paste_fd < 0 { return }
+    if utf8_prefix(w.pasted.view_of()[0..w.pasted_len], w.pasted_len == PASTE_MAX) is .Some(text) { w.events.push(.Paste(text)) }
+    w.end_paste()
+}
+
+priv fn utf8_prefix(bytes: [u8], cut: bool) -> Option<str> {
+    let end = bytes.len()
+    if cut {
+        let start = end
+        while start > 0 && end - start < 3 && bytes[start - 1] & 0xc0 == 0x80 { start -= 1 }
+        if start > 0 && bytes[start - 1] >= 0xc0 {
+            let lead = bytes[start - 1]
+            let wants: u64 = if lead >= 0xf0 { 4 } else if lead >= 0xe0 { 3 } else { 2 }
+            if end - start + 1 < wants { end = start - 1 }
+        }
+    }
+    if end == 0 || !std.bytes.is_valid_utf8(bytes[0..end]) { return .None }
+    .Some(std.text.from_utf8_lossy(bytes[0..end]))
+}
+
+pub fn Window.close(mut w: Window) needs { Os } {
+    for i in 0..w.buffers.len() {
+        if w.buffers[i].map != 0 { let _ = hyprvein.native.Sys.munmap(w.buffers[i].map, w.buffers[i].mapped) }
+        hyprvein.native.close_fd(w.buffers[i].fd)
+        w.buffers[i] = Buffer {}
+    }
+    w.end_paste()
+    w.keyboard.forget()
+    hyprvein.native.close_fd(w.epoll)
+    w.epoll = -1
+    w.conn.close()
+    w.dead = true
+}
